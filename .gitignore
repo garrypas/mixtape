@@ -1,0 +1,32 @@
+# Rust build output
+/target/
+
+# Rust backups from rustfmt / patches
+**/*.rs.bk
+*.orig
+*.rej
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Editors
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*~
+
+# Claude Code: personal settings (shared skills in .claude/skills are kept)
+.claude/settings.local.json
+
+# Local environment / secrets
+.env
+.env.*

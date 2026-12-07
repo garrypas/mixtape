@@ -1,0 +1,152 @@
+# AGENTS
+
+A desktop app for building a DJ mix from music files, written in Rust for macOS and Windows.
+
+Update this file whenever appropriate as part of feature work.
+
+Keep [PROJECT_STATE.md](PROJECT_STATE.md) up to date: whenever a feature is added, changed or found to be broken, update what's working, what's not built yet, known limitations and next steps, along with the "Last updated" date.
+
+## Architecture
+
+The app is layered so the UI can be replaced without touching the rest. Use a Cargo workspace with one crate per layer:
+
+- **core**: the project model (tracks, clips, tempo, EQ, automation), the editing rules (e.g. no overlaps), and undo/redo. All edits are commands applied through this layer. No UI, audio-device or file-format code.
+- **engine**: real-time playback and offline rendering (resampling, time-stretching, EQ, crossfader, volume, metering). Runs on its own audio thread and never blocks on the UI.
+- **io**: decoding input files, BPM detection, waveform data, export encoding (native and FFmpeg), and project save/load.
+- **ui**: the egui (eframe) front end. It only reads state and sends commands through the public APIs of the other layers. It holds no business logic.
+
+Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `engine` and `io` depend on `core`; `core` depends on none of them. Nothing depends on `ui`. Replacing the UI should mean writing a new `ui` crate and nothing else.
+
+### Building and running
+
+- Run the app: `cargo run -p dj-ui --release`
+- Run tests: `cargo test --workspace`
+- Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
+
+### Current status
+
+See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature work.
+
+## Non-destructive editing
+
+**Source files must never be modified, under any circumstances.** Tempo, volume, EQ, trims, splits and all other changes are stored in the project and applied at playback and export time.
+
+## Timeline
+
+- There are exactly 2 tracks: track 1 and track 2. Each feeds one side of the crossfader.
+- Music files are dragged onto either track, like in Audacity. Each dropped file becomes a **clip**.
+- A track can hold multiple clips placed one after another in time.
+- Clips can be dragged between tracks (1 → 2, 2 → 1) and along the timeline.
+- Clips on the same track must not overlap. If a drop (new file or moved clip) would overlap an existing clip on the target track, the drop is not allowed.
+- Clips on different tracks are expected to overlap in time; this is how tracks are mixed.
+- Clips are displayed as waveforms, as in Audacity.
+- The timeline can be zoomed in and out, as in Audacity, so clips can be positioned very precisely. There is no snapping to beats.
+- Undo and redo are supported for all edits.
+
+## Clip editing
+
+- A clip is defined as: play the source file from a start point to an end point (positions within the source file), at a given position on the timeline.
+- **Trim:** shorten a clip from its start or end.
+- **Split:** cut a clip into two clips at a point in time.
+- Together these are used to extract the section of a song that's needed.
+
+## Transport
+
+- The user can position a cursor at any point in time.
+- Play, pause and stop.
+- Looping is not needed for now.
+
+## Input formats
+
+MP3, FLAC, WAV, AIFF, M4A.
+
+## Tempo
+
+- Each clip's tempo (BPM) is measured on import.
+- The user can override the detected BPM. When set, the override is used instead of the detected value as the basis for tempo changes. The override can be deleted, reverting to the detected value.
+- Tempo is set per clip by typing a target tempo (e.g. 150 bpm). There is no project-wide tempo.
+- Default behaviour is like a turntable: speed and pitch change together (resampling).
+- Per clip **Preserve key** checkbox: switches that clip to time-stretching, so tempo changes without changing pitch.
+- Tempo changes must be high quality. Per clip resampling quality: 1x, 2x or 4x oversampling.
+- A tempo change alters the clip's length. If the new length would overlap the next clip on the same track, block the change and alert the user.
+
+## Mixer and automation
+
+- Automation works like Logic Pro.
+- Automatable parameters:
+  - Crossfader (track 1 ↔ track 2)
+  - Volume, per track
+  - EQ bands, per track
+  - Master output volume
+- Volume, master volume and EQ values are relative to 0 dB (unchanged), and can be boosted (+dB) or cut (−dB).
+  - EQ bands: −24 dB to +24 dB.
+  - Track and master volume: −∞ dB (silence) to +9 dB.
+- These values snap to 0 dB when dragged near it, like the centre notch on a mixer knob, so it's easy to return a value exactly to unchanged later in the mix.
+- The crossfader snaps to its centre in the same way.
+
+### EQ
+
+- The EQ mode applies to the whole project.
+- **4-band EQ** (default): low, low-mid, mid, treble. Band frequencies as on an Allen & Heath 4-band EQ mixer (e.g. Xone:92).
+- **3-band EQ**: low, mid, treble. Band frequencies as on a Pioneer DJM-750MK2 or similar.
+- Switching from 4-band to 3-band ignores the low-mid automation and maps the other 3 bands. Switching back to 4-band adds low-mid again.
+
+### Crossfader curve
+
+The user can choose from the curves commonly found on DJ mixers, e.g.:
+
+- **Smooth** (constant power): gradual blend, no volume dip in the middle.
+- **Linear**: straight blend.
+- **Sharp cut** (scratch): the incoming track reaches full volume after a very short movement.
+
+## Output meter
+
+Stereo (left/right) level meter matching Audacity's playback meter: a dB scale, a peak level bar with the RMS level shown within it, a peak-hold marker, and a clipping indicator.
+
+Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
+
+- Refresh rate: 30 updates per second. The audio thread tracks the true peak and RMS between redraws, so short peaks are never missed.
+- dB scale minimum: −60 dB.
+- Peak-hold marker: shows the highest peak of the last few seconds (about 3 seconds), and clears when playback stops.
+- Clipping indicator: lights when 4 or more consecutive samples exceed full scale, and stays lit until the next playback starts.
+
+## Export
+
+- Formats: FLAC, WAV, AIFF, M4A, MP3.
+- FLAC, WAV and AIFF are encoded natively in Rust and are always available.
+- MP3 and M4A use FFmpeg, which is an optional install. Use the system FFmpeg if found on the PATH, or at a user-configured path in settings. If FFmpeg is not available, the MP3 and M4A options are disabled, with a message telling the user how to install FFmpeg.
+- Offer the full range of sample rates, bit depths and MP3/M4A bitrates supported on the host.
+- By default the whole timeline is exported. The user can choose a time range to export instead.
+
+## Projects
+
+- The user chooses where to save the project file.
+- The project references source files by path. Source files are not copied into the project.
+- The project stores everything else: clip positions, trims and splits, detected and overridden BPMs, tempo settings, EQ mode, crossfader curve, mixer settings and automation.
+- Load a saved project.
+
+### Missing source files
+
+- When a project is loaded, clips whose source files can't be found are clearly marked as missing.
+- Each missing clip offers:
+  - A **refresh** icon, to check the original path again.
+  - **Choose replacement**, to pick the file from its new location (usually it has just moved).
+- If other clips (e.g. from splits) reference the same missing source file, offer **Replace all**, which applies the replacement to every clip using that file.
+- If the replacement is a different recording with a different length, the overlap rules still apply: if the clip would overlap the next clip on the same track, block the replacement and alert the user.
+- If the replacement is shorter, so a clip's start or end point is past the end of the file, the clip is shortened to fit. If nothing of the clip is left (e.g. it plays 4:00–5:00 of a 3-minute file), the clip is removed.
+- Replacing a file can be undone, so the user can try again with a different file.
+
+## Skills
+
+Store reusable domain knowledge (e.g. EQ band frequencies for the Allen & Heath 4-band and DJM-750MK2 3-band mixers, crossfader curves) as skills.
+
+- Provider-agnostic base: `.agents/skills/<skill-name>/SKILL.md` (e.g. `.agents/skills/dj-mixer-eq/SKILL.md`).
+- Claude-specific: `.claude/skills/<skill-name>/SKILL.md` only references the `.agents` skill and adds anything Claude needs that can't live in the provider-agnostic version.
+
+Current skills:
+
+- `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
+
+## Open questions
+
+None at present.

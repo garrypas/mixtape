@@ -1,0 +1,10 @@
+[package]
+name = "dj-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dj-core = { version = "0.1.0", path = "../core" }
+dj-engine = { version = "0.1.0", path = "../engine" }
+dj-io = { version = "0.1.0", path = "../io" }
+eframe = "0.38.0"

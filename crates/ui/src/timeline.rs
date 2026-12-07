@@ -1,0 +1,1182 @@
+//! The timeline: ruler, two tracks of clips with waveforms, and automation lanes.
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+};
+
+use dj_core::editor::MIN_CLIP_LEN;
+use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, TrackParam};
+
+use crate::{App, fmt_lane_value};
+
+const HEADER_W: f32 = 150.0;
+const RULER_H: f32 = 26.0;
+/// Clip rows grow into spare height between these sizes.
+const CLIP_H_MIN: f32 = 90.0;
+const CLIP_H_MAX: f32 = 170.0;
+/// Height of each track automation lane when all are shown.
+const TRACK_LANE_H: f32 = 38.0;
+/// Height of the single track lane when the window is too short to show them all.
+const SINGLE_LANE_H: f32 = 64.0;
+const GLOBAL_LANE_H: f32 = 48.0;
+const TRACK_GAP: f32 = 6.0;
+const HANDLE_H: f32 = 18.0;
+const EDGE_GRAB: f32 = 6.0;
+const POINT_GRAB: f32 = 7.0;
+
+const TRACK_COLOURS: [Color32; 2] = [
+    Color32::from_rgb(70, 130, 220),
+    Color32::from_rgb(225, 135, 55),
+];
+/// Automation colour per parameter, the same on both tracks.
+fn param_colour(p: TrackParam) -> Color32 {
+    match p {
+        TrackParam::Volume => Color32::from_rgb(235, 235, 235),
+        TrackParam::Eq(EqBand::Low) => Color32::from_rgb(70, 140, 255),
+        TrackParam::Eq(EqBand::LowMid) => Color32::from_rgb(170, 100, 240),
+        TrackParam::Eq(EqBand::Mid) => Color32::from_rgb(80, 210, 110),
+        TrackParam::Eq(EqBand::High) => Color32::from_rgb(245, 215, 60),
+    }
+}
+
+const CURSOR_COLOUR: Color32 = Color32::from_rgb(255, 230, 90);
+
+// ------------------------------------------------------------------ view
+
+/// Horizontal scroll position and zoom.
+pub struct View {
+    /// Timeline time at the left edge (seconds).
+    pub start: f64,
+    pub px_per_sec: f64,
+    /// Width of the timeline area, updated every frame.
+    pub width: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            start: 0.0,
+            px_per_sec: 8.0,
+            width: 1000.0,
+        }
+    }
+}
+
+impl View {
+    pub fn x(&self, left: f32, t: f64) -> f32 {
+        left + ((t - self.start) * self.px_per_sec) as f32
+    }
+
+    pub fn t(&self, left: f32, x: f32) -> f64 {
+        self.start + (x - left) as f64 / self.px_per_sec
+    }
+
+    fn visible(&self) -> f64 {
+        self.width as f64 / self.px_per_sec
+    }
+
+    /// Zoom by `factor`, keeping time `anchor` at the same screen position.
+    pub fn zoom_by(&mut self, factor: f64, anchor: f64) {
+        let new = (self.px_per_sec * factor).clamp(0.2, 20_000.0);
+        self.start = (anchor - (anchor - self.start) * self.px_per_sec / new).max(0.0);
+        self.px_per_sec = new;
+    }
+
+    pub fn fit(&mut self, duration: f64) {
+        self.start = 0.0;
+        self.px_per_sec = (self.width as f64 / duration * 0.97).clamp(0.2, 20_000.0);
+    }
+
+    /// Scroll so `t` is visible.
+    pub fn follow(&mut self, t: f64) {
+        let vis = self.visible();
+        if t < self.start || t > self.start + vis {
+            self.start = (t - vis * 0.1).max(0.0);
+        }
+    }
+}
+
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    let m = (t / 60.0).floor();
+    format!("{}:{:04.1}", m as u64, t - m * 60.0)
+}
+
+pub fn fmt_time_long(t: f64) -> String {
+    let t = t.max(0.0);
+    let h = (t / 3600.0).floor();
+    let m = ((t - h * 3600.0) / 60.0).floor();
+    format!(
+        "{:02}:{:02}:{:06.3}",
+        h as u64,
+        m as u64,
+        t - h * 3600.0 - m * 60.0
+    )
+}
+
+// ------------------------------------------------------------------ layout & hit testing
+
+/// An in-progress drag on the timeline.
+pub enum Drag {
+    None,
+    Cursor,
+    Move {
+        id: ClipId,
+        grab: f64,
+        track: usize,
+        start: f64,
+        ok: bool,
+    },
+    Trim {
+        id: ClipId,
+        left: bool,
+        source_start: f64,
+        source_end: f64,
+        ok: bool,
+    },
+    Point {
+        lane: LaneRef,
+        index: usize,
+    },
+}
+
+/// One track's rows: the clip row, then its automation lanes.
+struct TrackRows {
+    clip: Rect,
+    clip_header: Rect,
+    /// (parameter, lane rect, header rect). All parameters, or just the selected one when
+    /// the window is too short (see [`Layout::all_lanes`]).
+    lanes: Vec<(TrackParam, Rect, Rect)>,
+}
+
+impl TrackRows {
+    fn rect(&self) -> Rect {
+        let bottom = self
+            .lanes
+            .last()
+            .map_or(self.clip.bottom(), |l| l.1.bottom());
+        Rect::from_min_max(self.clip.min, Pos2::new(self.clip.right(), bottom))
+    }
+}
+
+struct Layout {
+    area: Rect,
+    ruler: Rect,
+    tracks: [TrackRows; 2],
+    /// True when every track lane is shown; false = one lane per track, chosen from a menu.
+    all_lanes: bool,
+    crossfader: (Rect, Rect),
+    master: (Rect, Rect),
+}
+
+impl Layout {
+    fn new(full: Rect, bands: &[EqBand], lane_param: [TrackParam; 2]) -> Layout {
+        let area_left = full.left() + HEADER_W;
+        let row = |y: f32, h: f32| {
+            (
+                Rect::from_min_max(Pos2::new(area_left, y), Pos2::new(full.right(), y + h)),
+                Rect::from_min_max(Pos2::new(full.left(), y), Pos2::new(area_left - 4.0, y + h)),
+            )
+        };
+        let params: Vec<TrackParam> = std::iter::once(TrackParam::Volume)
+            .chain(bands.iter().map(|&b| TrackParam::Eq(b)))
+            .collect();
+        let fixed = RULER_H + 2.0 * GLOBAL_LANE_H + 4.0 + 2.0 * TRACK_GAP;
+        let all_h = 2.0 * TRACK_LANE_H * params.len() as f32;
+        let all_lanes = fixed + all_h + 2.0 * CLIP_H_MIN <= full.height();
+        let lanes_h = if all_lanes {
+            all_h
+        } else {
+            2.0 * SINGLE_LANE_H
+        };
+        let clip_h = ((full.height() - fixed - lanes_h) / 2.0).clamp(CLIP_H_MIN, CLIP_H_MAX);
+
+        let mut y = full.top() + RULER_H;
+        let tracks = std::array::from_fn(|t| {
+            let (clip, clip_header) = row(y, clip_h);
+            y += clip_h;
+            let shown: Vec<TrackParam> = if all_lanes {
+                params.clone()
+            } else {
+                vec![lane_param[t]]
+            };
+            let h = if all_lanes {
+                TRACK_LANE_H
+            } else {
+                SINGLE_LANE_H
+            };
+            let lanes = shown
+                .into_iter()
+                .map(|p| {
+                    let (lane, header) = row(y, h);
+                    y += h;
+                    (p, lane, header)
+                })
+                .collect();
+            y += TRACK_GAP;
+            TrackRows {
+                clip,
+                clip_header,
+                lanes,
+            }
+        });
+        let crossfader = row(y, GLOBAL_LANE_H);
+        let master = row(y + GLOBAL_LANE_H + 4.0, GLOBAL_LANE_H);
+        let bottom = master.0.bottom();
+        Layout {
+            area: Rect::from_min_max(
+                Pos2::new(area_left, full.top()),
+                Pos2::new(full.right(), bottom),
+            ),
+            ruler: Rect::from_min_max(
+                Pos2::new(area_left, full.top()),
+                Pos2::new(full.right(), full.top() + RULER_H),
+            ),
+            tracks,
+            all_lanes,
+            crossfader,
+            master,
+        }
+    }
+
+    /// The track whose clip or lane rows contain `y`.
+    fn track_at(&self, y: f32) -> Option<usize> {
+        (0..2).find(|&t| {
+            let r = self.tracks[t].rect();
+            y >= r.top() && y <= r.bottom()
+        })
+    }
+
+    /// Every visible automation lane.
+    fn lanes(&self) -> Vec<(LaneRef, Rect)> {
+        let mut out: Vec<(LaneRef, Rect)> = (0..2)
+            .flat_map(|t| {
+                self.tracks[t]
+                    .lanes
+                    .iter()
+                    .map(move |(p, r, _)| (LaneRef::Track(t, *p), *r))
+            })
+            .collect();
+        out.push((LaneRef::Crossfader, self.crossfader.0));
+        out.push((LaneRef::MasterVolume, self.master.0));
+        out
+    }
+}
+
+enum Hit {
+    Ruler,
+    ClipEdge { id: ClipId, left: bool },
+    ClipHandle { id: ClipId },
+    ClipBody { id: ClipId },
+    Point { lane: LaneRef, index: usize },
+    Lane { lane: LaneRef, rect: Rect },
+    Empty,
+}
+
+/// Inner padding of lanes so points at the extremes stay visible.
+const LANE_PAD: f32 = 6.0;
+
+fn value_to_y(range: &LaneRange, v: f64, rect: Rect) -> f32 {
+    let mut f = ((v - range.min) / (range.max - range.min)) as f32;
+    if *range == LaneRange::CROSSFADER {
+        f = 1.0 - f; // Track 1 (−1) at the top.
+    }
+    rect.bottom() - LANE_PAD - f * (rect.height() - 2.0 * LANE_PAD)
+}
+
+fn y_to_value(range: &LaneRange, y: f32, rect: Rect) -> f64 {
+    let mut f =
+        ((rect.bottom() - LANE_PAD - y) / (rect.height() - 2.0 * LANE_PAD)).clamp(0.0, 1.0) as f64;
+    if *range == LaneRange::CROSSFADER {
+        f = 1.0 - f;
+    }
+    range.min + f * (range.max - range.min)
+}
+
+/// Snap tolerance equivalent to a few pixels in this lane.
+fn snap_tol(range: &LaneRange, rect: Rect) -> f64 {
+    5.0 / (rect.height() - 2.0 * LANE_PAD) as f64 * (range.max - range.min)
+}
+
+impl App {
+    fn hit(&self, l: &Layout, pos: Pos2) -> Hit {
+        if l.ruler.contains(pos) {
+            return Hit::Ruler;
+        }
+        let left = l.area.left();
+        for t in 0..2 {
+            let row = l.tracks[t].clip;
+            if !row.contains(pos) {
+                continue;
+            }
+            for c in &self.editor.project().tracks[t].clips {
+                let x0 = self.view.x(left, c.timeline_start);
+                let x1 = self.view.x(left, self.editor.clip_end(c));
+                if pos.x < x0 - EDGE_GRAB || pos.x > x1 + EDGE_GRAB {
+                    continue;
+                }
+                let near_top = pos.y < row.top() + 4.0 + HANDLE_H + 14.0;
+                if (pos.x - x0).abs() <= EDGE_GRAB && near_top {
+                    return Hit::ClipEdge {
+                        id: c.id,
+                        left: true,
+                    };
+                }
+                if (pos.x - x1).abs() <= EDGE_GRAB && near_top {
+                    return Hit::ClipEdge {
+                        id: c.id,
+                        left: false,
+                    };
+                }
+                if pos.x >= x0 && pos.x <= x1 {
+                    return if pos.y < row.top() + 4.0 + HANDLE_H {
+                        Hit::ClipHandle { id: c.id }
+                    } else {
+                        Hit::ClipBody { id: c.id }
+                    };
+                }
+            }
+            return Hit::Empty;
+        }
+        for (lane, rect) in l.lanes() {
+            if !rect.contains(pos) {
+                continue;
+            }
+            let ln = self.editor.project().lane(lane);
+            for (i, p) in ln.points.iter().enumerate() {
+                let pp = Pos2::new(
+                    self.view.x(left, p.time),
+                    value_to_y(&ln.range, p.value, rect),
+                );
+                if pp.distance(pos) <= POINT_GRAB {
+                    return Hit::Point { lane, index: i };
+                }
+            }
+            return Hit::Lane { lane, rect };
+        }
+        Hit::Empty
+    }
+
+    fn lane_rect(&self, l: &Layout, lane: LaneRef) -> Rect {
+        l.lanes()
+            .into_iter()
+            .find(|(r, _)| *r == lane)
+            .map(|(_, rect)| rect)
+            .unwrap_or(l.crossfader.0)
+    }
+
+    // ------------------------------------------------------------------ main entry
+
+    pub fn timeline(&mut self, ui: &mut Ui) {
+        let full = ui.available_rect_before_wrap();
+        let bands = self.editor.project().eq_mode.bands();
+        // Low-mid isn't available in 3-band mode.
+        for p in &mut self.lane_param {
+            if let TrackParam::Eq(b) = *p
+                && !bands.contains(&b)
+            {
+                *p = TrackParam::Volume;
+            }
+        }
+        let l = Layout::new(full, bands, self.lane_param);
+        ui.allocate_rect(
+            Rect::from_min_max(full.min, Pos2::new(full.right(), l.area.bottom())),
+            Sense::hover(),
+        );
+        self.view.width = l.area.width();
+
+        self.headers(ui, &l);
+        let resp = ui.interact(
+            l.area,
+            ui.scope_id().with("timeline"),
+            Sense::click_and_drag(),
+        );
+        self.scroll_and_zoom(ui, &l, &resp);
+        self.pointer(ui, &l, &resp);
+        self.file_drop(ui, &l);
+        self.paint(ui, &l);
+    }
+
+    fn headers(&mut self, ui: &mut Ui, l: &Layout) {
+        let bands = self.editor.project().eq_mode.bands();
+        for t in 0..2 {
+            let rows = &l.tracks[t];
+            let clip_h = rows.clip_header;
+            ui.painter()
+                .rect_filled(clip_h, 4.0, Color32::from_gray(38));
+            ui.painter().rect_filled(
+                Rect::from_min_size(clip_h.min, Vec2::new(4.0, clip_h.height())),
+                2.0,
+                TRACK_COLOURS[t],
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(clip_h.shrink(10.0)), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Track {}", t + 1))
+                        .strong()
+                        .size(15.0),
+                );
+                ui.label(
+                    egui::RichText::new(if t == 0 {
+                        "Crossfader side 1"
+                    } else {
+                        "Crossfader side 2"
+                    })
+                    .weak()
+                    .small(),
+                );
+            });
+            for (param, _, header) in &rows.lanes {
+                ui.painter()
+                    .rect_filled(*header, 2.0, Color32::from_gray(32));
+                ui.painter().rect_filled(
+                    Rect::from_min_size(header.min, Vec2::new(4.0, header.height())),
+                    0.0,
+                    TRACK_COLOURS[t].gamma_multiply(0.5),
+                );
+                if l.all_lanes {
+                    ui.painter().text(
+                        header.left_center() + Vec2::new(12.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        param.label(),
+                        FontId::proportional(12.5),
+                        param_colour(*param),
+                    );
+                } else {
+                    // Window too short to show every lane: choose one from a menu.
+                    ui.scope_builder(UiBuilder::new().max_rect(header.shrink(8.0)), |ui| {
+                        ui.label(egui::RichText::new("Automation").weak().small());
+                        egui::ComboBox::from_id_salt(("lane", t))
+                            .width(120.0)
+                            .selected_text(self.lane_param[t].label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.lane_param[t],
+                                    TrackParam::Volume,
+                                    "Volume",
+                                );
+                                for &b in bands {
+                                    ui.selectable_value(
+                                        &mut self.lane_param[t],
+                                        TrackParam::Eq(b),
+                                        b.label(),
+                                    );
+                                }
+                            });
+                    });
+                }
+            }
+        }
+        for (rect, name) in [
+            (l.crossfader.1, "Crossfader"),
+            (l.master.1, "Master volume"),
+        ] {
+            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(32));
+            ui.painter().text(
+                rect.left_center() + Vec2::new(10.0, 0.0),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(13.0),
+                ui.visuals().text_color(),
+            );
+        }
+    }
+
+    fn scroll_and_zoom(&mut self, ui: &Ui, l: &Layout, resp: &egui::Response) {
+        if !resp.hovered() {
+            return;
+        }
+        let (zoom, scroll, pos) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        if zoom != 1.0 {
+            let anchor = pos.map_or(self.cursor, |p| self.view.t(l.area.left(), p.x));
+            self.view.zoom_by(zoom as f64, anchor);
+        } else {
+            let dx = if scroll.x.abs() > scroll.y.abs() {
+                scroll.x
+            } else {
+                scroll.y
+            };
+            if dx != 0.0 {
+                self.view.start = (self.view.start - dx as f64 / self.view.px_per_sec).max(0.0);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ pointer interaction
+
+    fn pointer(&mut self, ui: &Ui, l: &Layout, resp: &egui::Response) {
+        let left = l.area.left();
+        let pos = resp.interact_pointer_pos();
+
+        if resp.drag_started() {
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .or(pos)
+                .unwrap_or_default();
+            let t = self.view.t(left, origin.x);
+            self.drag = match self.hit(l, origin) {
+                Hit::ClipHandle { id } => {
+                    self.selected = Some(id);
+                    let c = self.editor.project().clip(id).unwrap();
+                    let (track, _) = self.editor.project().find_clip(id).unwrap();
+                    Drag::Move {
+                        id,
+                        grab: t - c.timeline_start,
+                        track,
+                        start: c.timeline_start,
+                        ok: true,
+                    }
+                }
+                Hit::ClipEdge { id, left } => {
+                    self.selected = Some(id);
+                    let c = self.editor.project().clip(id).unwrap();
+                    Drag::Trim {
+                        id,
+                        left,
+                        source_start: c.source_start,
+                        source_end: c.source_end,
+                        ok: true,
+                    }
+                }
+                Hit::Point { lane, index } => {
+                    self.editor.begin_gesture();
+                    Drag::Point { lane, index }
+                }
+                Hit::Lane { lane, rect } => {
+                    self.editor.begin_gesture();
+                    let range = self.editor.project().lane(lane).range;
+                    let v = range.snap(y_to_value(&range, origin.y, rect), snap_tol(&range, rect));
+                    let index = self.editor.set_lane_point(lane, t, v);
+                    Drag::Point { lane, index }
+                }
+                Hit::Ruler | Hit::ClipBody { .. } | Hit::Empty => {
+                    self.cursor = t.max(0.0);
+                    Drag::Cursor
+                }
+            };
+        }
+
+        if resp.dragged()
+            && let Some(p) = pos
+        {
+            self.drag_update(l, p);
+        }
+
+        if resp.drag_stopped() {
+            self.drag_commit();
+        }
+
+        if resp.clicked()
+            && let Some(p) = pos
+        {
+            let t = self.view.t(left, p.x).max(0.0);
+            match self.hit(l, p) {
+                Hit::ClipHandle { id } | Hit::ClipBody { id } | Hit::ClipEdge { id, .. } => {
+                    self.selected = Some(id);
+                    self.cursor = t;
+                }
+                Hit::Lane { lane, rect } => {
+                    let range = self.editor.project().lane(lane).range;
+                    let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
+                    self.editor.set_lane_point(lane, t, v);
+                }
+                Hit::Point { .. } => {}
+                Hit::Ruler => self.cursor = t,
+                Hit::Empty => {
+                    self.cursor = t;
+                    self.selected = None;
+                }
+            }
+        }
+
+        if resp.secondary_clicked()
+            && let Some(p) = pos
+            && let Hit::Point { lane, index } = self.hit(l, p)
+        {
+            self.editor.remove_lane_point(lane, index);
+        }
+
+        // Cursor icon feedback.
+        if let Some(h) = resp.hover_pos() {
+            let icon = match &self.drag {
+                Drag::Move { .. } => Some(egui::CursorIcon::Grabbing),
+                Drag::Trim { .. } => Some(egui::CursorIcon::ResizeHorizontal),
+                Drag::None => match self.hit(l, h) {
+                    Hit::ClipEdge { .. } => Some(egui::CursorIcon::ResizeHorizontal),
+                    Hit::ClipHandle { .. } => Some(egui::CursorIcon::Grab),
+                    Hit::Point { .. } => Some(egui::CursorIcon::PointingHand),
+                    Hit::Lane { .. } => Some(egui::CursorIcon::Crosshair),
+                    _ => Some(egui::CursorIcon::Text),
+                },
+                _ => None,
+            };
+            if let Some(i) = icon {
+                ui.ctx().set_cursor_icon(i);
+            }
+        }
+    }
+
+    fn drag_update(&mut self, l: &Layout, p: Pos2) {
+        let left = l.area.left();
+        let t = self.view.t(left, p.x);
+        match &mut self.drag {
+            Drag::None => {}
+            Drag::Cursor => self.cursor = t.max(0.0),
+            Drag::Move {
+                id,
+                grab,
+                track,
+                start,
+                ok,
+            } => {
+                let c = self.editor.project().clip(*id).unwrap();
+                let len = c.timeline_len(self.editor.clip_source(c));
+                if let Some(tr) = l.track_at(p.y) {
+                    *track = tr;
+                }
+                *start = (t - *grab).max(0.0);
+                *ok = self.editor.fits(*track, *start, *start + len, Some(*id));
+            }
+            Drag::Trim {
+                id,
+                left,
+                source_start,
+                source_end,
+                ok,
+            } => {
+                let c = self.editor.project().clip(*id).unwrap();
+                let src = self.editor.clip_source(c);
+                let (track, _) = self.editor.project().find_clip(*id).unwrap();
+                let s = c.source_time_at(src, t);
+                let speed = c.speed(src);
+                let (tl0, tl1) = if *left {
+                    *source_start = s.clamp(0.0, c.source_end - MIN_CLIP_LEN);
+                    (
+                        c.timeline_start + (*source_start - c.source_start) / speed,
+                        self.editor.clip_end(c),
+                    )
+                } else {
+                    *source_end = s.clamp(c.source_start + MIN_CLIP_LEN, src.duration);
+                    (
+                        c.timeline_start,
+                        c.timeline_start + (*source_end - c.source_start) / speed,
+                    )
+                };
+                *ok = tl0 >= 0.0 && self.editor.fits(track, tl0, tl1, Some(*id));
+            }
+            Drag::Point { lane, index } => {
+                let (lane, index) = (*lane, *index);
+                let rect = self.lane_rect(l, lane);
+                let range = self.editor.project().lane(lane).range;
+                let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
+                self.editor.move_lane_point(lane, index, t.max(0.0), v);
+            }
+        }
+    }
+
+    fn drag_commit(&mut self) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Move {
+                id,
+                track,
+                start,
+                ok,
+                ..
+            } => {
+                if ok {
+                    let r = self.editor.move_clip(id, track, start);
+                    self.report(r);
+                }
+                // An invalid drop is simply not allowed: the clip stays where it was.
+            }
+            Drag::Trim {
+                id,
+                source_start,
+                source_end,
+                ok,
+                ..
+            } => {
+                if ok {
+                    let r = self.editor.trim_clip(id, source_start, source_end);
+                    self.report(r);
+                }
+            }
+            Drag::Point { .. } => self.editor.end_gesture(),
+            Drag::Cursor | Drag::None => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ drag and drop from the OS
+
+    fn file_drop(&mut self, ui: &Ui, l: &Layout) {
+        let (hovering, dropped, pos) = ui.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .collect::<Vec<_>>(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let target = pos.and_then(|p| {
+            l.track_at(p.y)
+                .map(|t| (t, self.view.t(l.area.left(), p.x).max(0.0)))
+        });
+
+        if hovering {
+            let painter = ui.painter();
+            match target {
+                Some((t, time)) => {
+                    let c = l.tracks[t].clip;
+                    let r = l.tracks[t].rect();
+                    painter.rect_filled(r, 4.0, TRACK_COLOURS[t].gamma_multiply(0.18));
+                    painter.rect_stroke(
+                        r,
+                        4.0,
+                        Stroke::new(2.0, TRACK_COLOURS[t]),
+                        StrokeKind::Inside,
+                    );
+                    let x = self.view.x(l.area.left(), time);
+                    painter.line_segment(
+                        [Pos2::new(x, c.top()), Pos2::new(x, c.bottom())],
+                        Stroke::new(2.0, Color32::WHITE),
+                    );
+                    painter.text(
+                        c.center(),
+                        Align2::CENTER_CENTER,
+                        format!("Drop to add to Track {} at {}", t + 1, fmt_time(time)),
+                        FontId::proportional(18.0),
+                        Color32::WHITE,
+                    );
+                }
+                None => {
+                    for t in 0..2 {
+                        let c = l.tracks[t].clip;
+                        painter.rect_stroke(
+                            l.tracks[t].rect(),
+                            4.0,
+                            Stroke::new(2.0, TRACK_COLOURS[t]),
+                            StrokeKind::Inside,
+                        );
+                        painter.text(
+                            c.center(),
+                            Align2::CENTER_CENTER,
+                            format!("Drop onto Track {}", t + 1),
+                            FontId::proportional(18.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+            }
+        }
+
+        if !dropped.is_empty() {
+            // If the pointer position isn't known (some platforms don't report it during a drop),
+            // fall back to Track 1 at the cursor.
+            let (track, time) = target.unwrap_or((0, self.cursor));
+            let ctx = ui.ctx().clone();
+            self.import(&ctx, dropped, track, time);
+        }
+    }
+
+    // ------------------------------------------------------------------ painting
+
+    fn paint(&self, ui: &Ui, l: &Layout) {
+        let painter = ui.painter_at(l.area);
+        let left = l.area.left();
+
+        // Backgrounds.
+        for rows in &l.tracks {
+            painter.rect_filled(rows.clip, 0.0, Color32::from_gray(24));
+            for (i, (_, r, _)) in rows.lanes.iter().enumerate() {
+                painter.rect_filled(
+                    *r,
+                    0.0,
+                    Color32::from_gray(if i % 2 == 0 { 20 } else { 23 }),
+                );
+                painter.line_segment(
+                    [r.left_top(), r.right_top()],
+                    Stroke::new(1.0, Color32::from_gray(34)),
+                );
+            }
+        }
+        painter.rect_filled(l.crossfader.0, 0.0, Color32::from_gray(20));
+        painter.rect_filled(l.master.0, 0.0, Color32::from_gray(20));
+
+        self.paint_ruler(&painter, l);
+
+        // Clips.
+        for t in 0..2 {
+            let row = l.tracks[t].clip;
+            for c in &self.editor.project().tracks[t].clips {
+                let moving = matches!(&self.drag, Drag::Move { id, .. } if *id == c.id);
+                let x0 = self.view.x(left, c.timeline_start);
+                let x1 = self.view.x(left, self.editor.clip_end(c));
+                self.paint_clip(
+                    &painter,
+                    c,
+                    t,
+                    Rect::from_x_y_ranges(x0..=x1, row.top() + 4.0..=row.bottom() - 4.0),
+                    if moving { 0.35 } else { 1.0 },
+                );
+            }
+        }
+
+        // Drag ghosts.
+        match &self.drag {
+            Drag::Move {
+                id,
+                track,
+                start,
+                ok,
+                ..
+            } => {
+                let c = self.editor.project().clip(*id).unwrap();
+                let len = c.timeline_len(self.editor.clip_source(c));
+                let row = l.tracks[*track].clip;
+                let r = Rect::from_x_y_ranges(
+                    self.view.x(left, *start)..=self.view.x(left, start + len),
+                    row.top() + 4.0..=row.bottom() - 4.0,
+                );
+                self.paint_clip(&painter, c, *track, r, 0.85);
+                ghost_outline(&painter, r, *ok);
+            }
+            Drag::Trim {
+                id,
+                left: is_left,
+                source_start,
+                source_end,
+                ok,
+            } => {
+                let c = self.editor.project().clip(*id).unwrap();
+                let src = self.editor.clip_source(c);
+                let (track, _) = self.editor.project().find_clip(*id).unwrap();
+                let speed = c.speed(src);
+                let (t0, t1) = if *is_left {
+                    (
+                        c.timeline_start + (source_start - c.source_start) / speed,
+                        self.editor.clip_end(c),
+                    )
+                } else {
+                    (
+                        c.timeline_start,
+                        c.timeline_start + (source_end - c.source_start) / speed,
+                    )
+                };
+                let row = l.tracks[track].clip;
+                ghost_outline(
+                    &painter,
+                    Rect::from_x_y_ranges(
+                        self.view.x(left, t0)..=self.view.x(left, t1),
+                        row.top() + 4.0..=row.bottom() - 4.0,
+                    ),
+                    *ok,
+                );
+            }
+            _ => {}
+        }
+
+        // Automation lanes.
+        for (lane, rect) in l.lanes() {
+            self.paint_lane(&painter, lane, rect);
+        }
+
+        // Cursor / playhead.
+        let x = self.view.x(left, self.cursor);
+        if x >= left {
+            painter.line_segment(
+                [Pos2::new(x, l.area.top()), Pos2::new(x, l.area.bottom())],
+                Stroke::new(1.5, CURSOR_COLOUR),
+            );
+            let tri = vec![
+                Pos2::new(x - 6.0, l.ruler.top()),
+                Pos2::new(x + 6.0, l.ruler.top()),
+                Pos2::new(x, l.ruler.top() + 9.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                tri,
+                if self.playing {
+                    Color32::from_rgb(60, 200, 90)
+                } else {
+                    CURSOR_COLOUR
+                },
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    fn paint_ruler(&self, painter: &egui::Painter, l: &Layout) {
+        let r = l.ruler;
+        painter.rect_filled(r, 0.0, Color32::from_gray(40));
+        let steps = [
+            0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+        ];
+        let step = steps
+            .iter()
+            .copied()
+            .find(|s| s * self.view.px_per_sec >= 80.0)
+            .unwrap_or(1200.0);
+        let minor = step / 5.0;
+        let mut t = (self.view.start / minor).floor() * minor;
+        let end = self.view.t(r.left(), r.right());
+        while t <= end {
+            let x = self.view.x(r.left(), t);
+            let major = ((t / step).round() * step - t).abs() < minor * 0.01;
+            let h = if major { 10.0 } else { 4.0 };
+            painter.line_segment(
+                [Pos2::new(x, r.bottom() - h), Pos2::new(x, r.bottom())],
+                Stroke::new(1.0, Color32::GRAY),
+            );
+            if major {
+                let label = if step < 1.0 {
+                    fmt_precise(t).to_string()
+                } else {
+                    fmt_time(t).trim_end_matches(".0").to_string()
+                };
+                painter.text(
+                    Pos2::new(x + 3.0, r.top() + 3.0),
+                    Align2::LEFT_TOP,
+                    label,
+                    FontId::monospace(10.0),
+                    Color32::LIGHT_GRAY,
+                );
+            }
+            t += minor;
+        }
+    }
+
+    fn paint_clip(&self, painter: &egui::Painter, c: &Clip, track: usize, r: Rect, alpha: f32) {
+        let area = painter.clip_rect();
+        if r.right() < area.left() || r.left() > area.right() {
+            return;
+        }
+        let src = self.editor.clip_source(c);
+        let colour = TRACK_COLOURS[track];
+        let selected = self.selected == Some(c.id);
+        let rounding = egui::CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: 0,
+            se: 0,
+        };
+
+        painter.rect_filled(r, rounding, Color32::from_gray(32).gamma_multiply(alpha));
+        let handle = Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + HANDLE_H));
+        let handle_fill = if selected {
+            Color32::from_gray(200)
+        } else {
+            Color32::from_gray(140)
+        };
+        painter.rect_filled(handle, rounding, handle_fill.gamma_multiply(alpha));
+
+        // Title: name and tempo.
+        let mut title = src.name.clone();
+        match (c.base_bpm(src), c.target_bpm) {
+            (Some(b), Some(t)) => title += &format!("  ·  {b:.1} → {t:.1} BPM"),
+            (Some(b), None) => title += &format!("  ·  {b:.1} BPM"),
+            (None, _) if self.analysing.contains(&src.id) => title += "  ·  analysing…",
+            _ => {}
+        }
+        if c.preserve_key {
+            title += "  ·  key locked";
+        }
+        let text_painter = painter.with_clip_rect(handle.intersect(area));
+        text_painter.text(
+            Pos2::new(handle.left().max(area.left()) + 6.0, handle.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(11.5),
+            Color32::BLACK.gamma_multiply(alpha),
+        );
+
+        // Waveform: two channels, peak (darker) with RMS (lighter) inside, like Audacity.
+        let body = Rect::from_min_max(Pos2::new(r.left(), handle.bottom()), r.max);
+        match self.waves.get(&src.id) {
+            Some(w) => {
+                let x_start = body.left().max(area.left()).floor();
+                let x_end = body.right().min(area.right()).ceil();
+                let ch_h = body.height() / 2.0;
+                let peak_col = colour.gamma_multiply(0.85 * alpha);
+                let rms_col = colour.gamma_multiply(1.4 * alpha);
+                let left = area.left();
+                for ch in 0..2 {
+                    let mid = body.top() + ch_h * (ch as f32 + 0.5);
+                    let amp = ch_h * 0.47;
+                    painter.line_segment(
+                        [Pos2::new(x_start, mid), Pos2::new(x_end, mid)],
+                        Stroke::new(1.0, colour.gamma_multiply(0.3 * alpha)),
+                    );
+                    let mut x = x_start;
+                    while x < x_end {
+                        let t0 = self.view.t(left, x);
+                        let t1 = self.view.t(left, x + 1.0);
+                        let (s0, s1) = (c.source_time_at(src, t0), c.source_time_at(src, t1));
+                        if let Some(b) = w.summary(ch, s0.max(c.source_start), s1.min(c.source_end))
+                        {
+                            let y_max = mid - b.max.clamp(-1.0, 1.0) * amp;
+                            let y_min = mid - b.min.clamp(-1.0, 1.0) * amp;
+                            painter.line_segment(
+                                [
+                                    Pos2::new(x + 0.5, y_max),
+                                    Pos2::new(x + 0.5, y_min.max(y_max + 1.0)),
+                                ],
+                                Stroke::new(1.0, peak_col),
+                            );
+                            let rms = b.rms().min(1.0) * amp;
+                            let (ry0, ry1) = ((mid - rms).max(y_max), (mid + rms).min(y_min));
+                            if ry1 > ry0 {
+                                painter.line_segment(
+                                    [Pos2::new(x + 0.5, ry0), Pos2::new(x + 0.5, ry1)],
+                                    Stroke::new(1.0, rms_col),
+                                );
+                            }
+                        }
+                        x += 1.0;
+                    }
+                }
+            }
+            None => {
+                painter.text(
+                    body.center(),
+                    Align2::CENTER_CENTER,
+                    if self.analysing.contains(&src.id) {
+                        "Reading waveform…"
+                    } else {
+                        "No waveform"
+                    },
+                    FontId::proportional(12.0),
+                    Color32::GRAY,
+                );
+            }
+        }
+
+        let border = if selected {
+            Stroke::new(2.0, Color32::WHITE)
+        } else {
+            Stroke::new(1.0, colour.gamma_multiply(alpha))
+        };
+        painter.rect_stroke(r, rounding, border, StrokeKind::Inside);
+    }
+
+    fn paint_lane(&self, painter: &egui::Painter, lane: LaneRef, rect: Rect) {
+        let p = self.editor.project();
+        let ln = p.lane(lane);
+        let left = painter.clip_rect().left();
+        let colour = match lane {
+            LaneRef::Track(_, p) => param_colour(p),
+            LaneRef::Crossfader => Color32::from_rgb(235, 110, 170),
+            LaneRef::MasterVolume => param_colour(TrackParam::Volume),
+        };
+
+        // Zero line (the snap point).
+        let zy = value_to_y(&ln.range, 0.0, rect);
+        painter.line_segment(
+            [Pos2::new(rect.left(), zy), Pos2::new(rect.right(), zy)],
+            Stroke::new(1.0, Color32::from_gray(55)),
+        );
+        let (top_label, bottom_label) = if ln.range == LaneRange::CROSSFADER {
+            ("1".to_string(), "2".to_string())
+        } else {
+            (
+                fmt_lane_value(&ln.range, ln.range.max),
+                fmt_lane_value(&ln.range, ln.range.min),
+            )
+        };
+        painter.text(
+            rect.right_top() + Vec2::new(-4.0, 2.0),
+            Align2::RIGHT_TOP,
+            top_label,
+            FontId::monospace(9.0),
+            Color32::from_gray(110),
+        );
+        painter.text(
+            rect.right_bottom() + Vec2::new(-4.0, -2.0),
+            Align2::RIGHT_BOTTOM,
+            bottom_label,
+            FontId::monospace(9.0),
+            Color32::from_gray(110),
+        );
+
+        // The value line across the visible range.
+        let t_start = self.view.t(left, rect.left());
+        let t_end = self.view.t(left, rect.right());
+        let mut pts = vec![Pos2::new(
+            rect.left(),
+            value_to_y(&ln.range, ln.value_at(t_start), rect),
+        )];
+        for pt in &ln.points {
+            if pt.time > t_start && pt.time < t_end {
+                pts.push(Pos2::new(
+                    self.view.x(left, pt.time),
+                    value_to_y(&ln.range, pt.value, rect),
+                ));
+            }
+        }
+        pts.push(Pos2::new(
+            rect.right(),
+            value_to_y(&ln.range, ln.value_at(t_end), rect),
+        ));
+        painter.add(egui::Shape::line(pts, Stroke::new(2.0, colour)));
+
+        for pt in &ln.points {
+            let pos = Pos2::new(
+                self.view.x(left, pt.time),
+                value_to_y(&ln.range, pt.value, rect),
+            );
+            if rect.expand(5.0).contains(pos) {
+                painter.circle_filled(pos, 4.0, colour);
+                painter.circle_stroke(pos, 4.0, Stroke::new(1.0, Color32::WHITE));
+            }
+        }
+        if let Drag::Point { lane: dl, index } = &self.drag
+            && *dl == lane
+            && let Some(pt) = ln.points.get(*index)
+        {
+            let pos = Pos2::new(
+                self.view.x(left, pt.time),
+                value_to_y(&ln.range, pt.value, rect),
+            );
+            painter.text(
+                pos + Vec2::new(8.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                format!(
+                    "{} @ {}",
+                    fmt_lane_value(&ln.range, pt.value),
+                    fmt_time(pt.time)
+                ),
+                FontId::monospace(10.0),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+fn ghost_outline(painter: &egui::Painter, r: Rect, ok: bool) {
+    let c = if ok {
+        Color32::from_rgb(80, 220, 110)
+    } else {
+        Color32::from_rgb(240, 70, 60)
+    };
+    painter.rect_stroke(r, 6.0, Stroke::new(2.0, c), StrokeKind::Outside);
+    if !ok {
+        painter.text(
+            r.center_top() + Vec2::new(0.0, 30.0),
+            Align2::CENTER_TOP,
+            "Overlaps another clip",
+            FontId::proportional(13.0),
+            c,
+        );
+    }
+}
+
+fn fmt_precise(t: f64) -> String {
+    let m = (t / 60.0).floor();
+    format!("{}:{:05.2}", m as u64, t - m * 60.0)
+}

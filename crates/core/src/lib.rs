@@ -1,0 +1,18 @@
+//! Project model, editing rules and undo/redo.
+//!
+//! No UI, audio-device or file-format code lives here. Every edit goes through [`Editor`].
+
+pub mod automation;
+pub mod editor;
+pub mod mixer;
+pub mod project;
+
+pub use automation::{AutoPoint, Lane, LaneRange};
+pub use editor::{EditError, Editor};
+pub use mixer::{CrossfaderCurve, EqBand, EqMode};
+pub use project::{
+    Clip, ClipId, LaneRef, Oversampling, Project, Source, SourceId, Track, TrackParam,
+};
+
+/// Two clips closer than this (seconds) are treated as touching, not overlapping.
+pub const TIME_EPSILON: f64 = 1e-6;

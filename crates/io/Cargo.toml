@@ -1,0 +1,7 @@
+[package]
+name = "dj-io"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+symphonia = { version = "0.6.1", features = ["all-codecs", "all-formats"] }
