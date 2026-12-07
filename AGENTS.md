@@ -87,6 +87,11 @@ MP3, FLAC, WAV, AIFF, M4A.
 ## Mixer and automation
 
 - Automation works like Logic Pro.
+- Editing automation, like Logic Pro:
+  - Hovering a lane shows a text cursor; dragging selects a time range in that lane (highlighted), and the points inside it are selected.
+  - Clicking on the automation line (crosshair cursor), or double-clicking anywhere in a lane, adds a point. A plain click elsewhere doesn't.
+  - Clicking a point selects it; dragging it moves it. Right-click deletes a point.
+  - Delete/Backspace removes the selected points as one undo step.
 - Automatable parameters:
   - Crossfader (track 1 ↔ track 2)
   - Volume, per track

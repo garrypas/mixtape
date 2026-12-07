@@ -147,11 +147,39 @@ impl Lane {
             self.points.remove(index);
         }
     }
+
+    /// Indices of the points with `t0 <= time <= t1`.
+    pub fn points_in(&self, t0: f64, t1: f64) -> std::ops::Range<usize> {
+        let a = self.points.partition_point(|p| p.time < t0);
+        let b = self.points.partition_point(|p| p.time <= t1);
+        a..b.max(a)
+    }
+
+    /// Remove every point with `t0 <= time <= t1`; returns how many were removed.
+    pub fn remove_range(&mut self, t0: f64, t1: f64) -> usize {
+        let r = self.points_in(t0, t1);
+        let n = r.len();
+        self.points.drain(r);
+        n
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_points_in_range() {
+        let mut l = Lane::new(LaneRange::EQ);
+        for t in [1.0, 2.0, 3.0, 4.0] {
+            l.set_point(t, 1.0);
+        }
+        assert_eq!(l.points_in(1.5, 3.0), 1..3);
+        assert_eq!(l.points_in(4.5, 5.0).len(), 0);
+        assert_eq!(l.remove_range(2.0, 3.0), 2);
+        let times: Vec<f64> = l.points.iter().map(|p| p.time).collect();
+        assert_eq!(times, vec![1.0, 4.0]);
+    }
 
     #[test]
     fn interpolates_and_holds() {

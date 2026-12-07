@@ -435,6 +435,12 @@ impl Editor {
             Ok(())
         });
     }
+
+    /// Remove every point of `lane` between `t0` and `t1` (inclusive) as one undo step.
+    pub fn remove_lane_points(&mut self, lane: LaneRef, t0: f64, t1: f64) -> usize {
+        self.edit(|p, _| Ok(p.lane_mut(lane).remove_range(t0, t1)))
+            .unwrap_or(0)
+    }
 }
 
 fn check_bpm(bpm: Option<f64>) -> Result<(), EditError> {

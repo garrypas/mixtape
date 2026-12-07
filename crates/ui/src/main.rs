@@ -65,6 +65,8 @@ pub struct App {
     cursor: f64,
     playing: bool,
     selected: Option<ClipId>,
+    /// A time range selected in one automation lane (its points are the selection).
+    lane_sel: Option<timeline::LaneSel>,
     /// Which parameter each track's automation lane shows.
     lane_param: [TrackParam; 2],
     drag: Drag,
@@ -125,6 +127,7 @@ impl App {
             cursor: 0.0,
             playing: false,
             selected: None,
+            lane_sel: None,
             lane_param: [TrackParam::Volume; 2],
             drag: Drag::None,
             alert: None,
@@ -434,6 +437,10 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
+        if let Some(sel) = self.lane_sel.take() {
+            self.editor.remove_lane_points(sel.lane, sel.t0, sel.t1);
+            return;
+        }
         if let Some(id) = self.selected.take() {
             let r = self.editor.delete_clip(id);
             self.report(r);

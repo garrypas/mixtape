@@ -23,6 +23,17 @@ const TRACK_GAP: f32 = 6.0;
 const HANDLE_H: f32 = 18.0;
 const EDGE_GRAB: f32 = 7.0;
 const POINT_GRAB: f32 = 7.0;
+/// How close to an automation line a click must be to add a point there.
+const LINE_GRAB: f32 = 5.0;
+
+/// A time range selected in one automation lane, like Logic Pro's automation selection.
+/// The points inside it are what Delete removes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaneSel {
+    pub lane: LaneRef,
+    pub t0: f64,
+    pub t1: f64,
+}
 
 const TRACK_COLOURS: [Color32; 2] = [
     Color32::from_rgb(70, 130, 220),
@@ -138,6 +149,11 @@ pub enum Drag {
     Point {
         lane: LaneRef,
         index: usize,
+    },
+    /// Dragging out a selection in an automation lane.
+    Select {
+        lane: LaneRef,
+        anchor: f64,
     },
 }
 
@@ -271,6 +287,9 @@ enum Hit {
     ClipHandle { id: ClipId },
     ClipBody { id: ClipId },
     Point { lane: LaneRef, index: usize },
+    /// On (or very near) a lane's value line: a click adds a point.
+    LaneLine { lane: LaneRef, rect: Rect },
+    /// Elsewhere in a lane: a drag selects a time range.
     Lane { lane: LaneRef, rect: Rect },
     Empty,
 }
@@ -353,6 +372,11 @@ impl App {
                 if pp.distance(pos) <= POINT_GRAB {
                     return Hit::Point { lane, index: i };
                 }
+            }
+            let t = self.view.t(left, pos.x);
+            let line_y = value_to_y(&ln.range, ln.value_at(t), rect);
+            if (line_y - pos.y).abs() <= LINE_GRAB {
+                return Hit::LaneLine { lane, rect };
             }
             return Hit::Lane { lane, rect };
         }
@@ -586,15 +610,23 @@ impl App {
                     }
                 }
                 Hit::Point { lane, index } => {
+                    self.select_point(lane, index);
                     self.editor.begin_gesture();
                     Drag::Point { lane, index }
                 }
-                Hit::Lane { lane, rect } => {
+                Hit::LaneLine { lane, rect } => {
                     self.editor.begin_gesture();
                     let range = self.editor.project().lane(lane).range;
                     let v = range.snap(y_to_value(&range, origin.y, rect), snap_tol(&range, rect));
                     let index = self.editor.set_lane_point(lane, t, v);
+                    self.select_point(lane, index);
                     Drag::Point { lane, index }
+                }
+                Hit::Lane { lane, .. } => {
+                    let t = t.max(0.0);
+                    self.selected = None;
+                    self.lane_sel = Some(LaneSel { lane, t0: t, t1: t });
+                    Drag::Select { lane, anchor: t }
                 }
                 Hit::Ruler | Hit::ClipBody { .. } | Hit::Empty => {
                     self.cursor = t.max(0.0);
@@ -620,20 +652,39 @@ impl App {
             match self.hit(l, p) {
                 Hit::ClipHandle { id } | Hit::ClipBody { id } | Hit::ClipEdge { id, .. } => {
                     self.selected = Some(id);
+                    self.lane_sel = None;
                     self.cursor = t;
                 }
-                Hit::Lane { lane, rect } => {
+                Hit::LaneLine { lane, rect } => {
                     let range = self.editor.project().lane(lane).range;
                     let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
-                    self.editor.set_lane_point(lane, t, v);
+                    let index = self.editor.set_lane_point(lane, t, v);
+                    self.select_point(lane, index);
                 }
-                Hit::Point { .. } => {}
+                Hit::Lane { .. } => {
+                    self.lane_sel = None;
+                    self.cursor = t;
+                }
+                Hit::Point { lane, index } => self.select_point(lane, index),
                 Hit::Ruler => self.cursor = t,
                 Hit::Empty => {
                     self.cursor = t;
                     self.selected = None;
+                    self.lane_sel = None;
                 }
             }
+        }
+
+        // Double-click anywhere in a lane adds a point there.
+        if resp.double_clicked()
+            && let Some(p) = pos
+            && let Hit::Lane { lane, rect } = self.hit(l, p)
+        {
+            let t = self.view.t(left, p.x).max(0.0);
+            let range = self.editor.project().lane(lane).range;
+            let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
+            let index = self.editor.set_lane_point(lane, t, v);
+            self.select_point(lane, index);
         }
 
         if resp.secondary_clicked()
@@ -648,11 +699,13 @@ impl App {
             let icon = match &self.drag {
                 Drag::Move { .. } => Some(egui::CursorIcon::Grabbing),
                 Drag::Trim { .. } => Some(egui::CursorIcon::ResizeHorizontal),
+                Drag::Select { .. } => Some(egui::CursorIcon::Text),
                 Drag::None => match self.hit(l, h) {
                     Hit::ClipEdge { .. } => Some(egui::CursorIcon::ResizeHorizontal),
                     Hit::ClipHandle { .. } => Some(egui::CursorIcon::Grab),
                     Hit::Point { .. } => Some(egui::CursorIcon::PointingHand),
-                    Hit::Lane { .. } => Some(egui::CursorIcon::Crosshair),
+                    Hit::LaneLine { .. } => Some(egui::CursorIcon::Crosshair),
+                    Hit::Lane { .. } => Some(egui::CursorIcon::Text),
                     _ => Some(egui::CursorIcon::Text),
                 },
                 _ => None,
@@ -717,7 +770,28 @@ impl App {
                 let range = self.editor.project().lane(lane).range;
                 let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
                 self.editor.move_lane_point(lane, index, t.max(0.0), v);
+                self.select_point(lane, index);
             }
+            Drag::Select { lane, anchor } => {
+                let (lane, a, t) = (*lane, *anchor, t.max(0.0));
+                self.lane_sel = Some(LaneSel {
+                    lane,
+                    t0: a.min(t),
+                    t1: a.max(t),
+                });
+            }
+        }
+    }
+
+    /// Make one automation point the selection.
+    fn select_point(&mut self, lane: LaneRef, index: usize) {
+        if let Some(pt) = self.editor.project().lane(lane).points.get(index) {
+            self.selected = None;
+            self.lane_sel = Some(LaneSel {
+                lane,
+                t0: pt.time,
+                t1: pt.time,
+            });
         }
     }
 
@@ -749,7 +823,7 @@ impl App {
                 }
             }
             Drag::Point { .. } => self.editor.end_gesture(),
-            Drag::Cursor | Drag::None => {}
+            Drag::Select { .. } | Drag::Cursor | Drag::None => {}
         }
     }
 
@@ -1279,16 +1353,34 @@ impl App {
             rect.right(),
             value_to_y(&ln.range, ln.value_at(t_end), rect),
         ));
+        // The selected time range, behind the line.
+        let sel = self.lane_sel.filter(|s| s.lane == lane);
+        if let Some(s) = sel
+            && s.t1 > s.t0
+        {
+            let x0 = self.view.x(left, s.t0).max(rect.left());
+            let x1 = self.view.x(left, s.t1).min(rect.right());
+            if x1 > x0 {
+                let r = Rect::from_x_y_ranges(x0..=x1, rect.y_range());
+                painter.rect_filled(r, 0.0, Color32::from_white_alpha(28));
+            }
+        }
         painter.add(egui::Shape::line(pts, Stroke::new(2.0, colour)));
 
-        for pt in &ln.points {
+        let picked = sel.map(|s| ln.points_in(s.t0, s.t1));
+        for (i, pt) in ln.points.iter().enumerate() {
             let pos = Pos2::new(
                 self.view.x(left, pt.time),
                 value_to_y(&ln.range, pt.value, rect),
             );
             if rect.expand(5.0).contains(pos) {
-                painter.circle_filled(pos, 4.0, colour);
-                painter.circle_stroke(pos, 4.0, Stroke::new(1.0, Color32::WHITE));
+                if picked.as_ref().is_some_and(|r| r.contains(&i)) {
+                    painter.circle_filled(pos, 5.0, Color32::WHITE);
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, colour));
+                } else {
+                    painter.circle_filled(pos, 4.0, colour);
+                    painter.circle_stroke(pos, 4.0, Stroke::new(1.0, Color32::WHITE));
+                }
             }
         }
         if let Drag::Point { lane: dl, index } = &self.drag
