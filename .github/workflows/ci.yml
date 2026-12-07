@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The app targets macOS and Windows.
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Release mode: the DSP tests are slow unoptimised.
+      - name: Build
+        run: cargo build --workspace --release --locked --all-targets
+
+      # Tests that need an audio device are #[ignore]d. FFmpeg export tests skip
+      # themselves when FFmpeg isn't installed.
+      - name: Test
+        run: cargo test --workspace --release --locked

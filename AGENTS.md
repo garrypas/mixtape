@@ -23,6 +23,8 @@ Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `e
 - Run tests: `cargo test --workspace`
 - Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
 - Tests that need an audio device, and a render benchmark, are ignored by default: `cargo test -p dj-engine --release -- --ignored --nocapture`
+- CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) builds and runs the tests on macOS and Windows for every push and pull request. FFmpeg isn't installed there, so the MP3/M4A export tests skip themselves.
+- Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/dj-mix.iss](packaging/windows/dj-mix.iss)) and publishes them as a GitHub release. macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
 
 ### Current status
 

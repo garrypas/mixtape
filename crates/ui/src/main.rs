@@ -1,5 +1,8 @@
 //! egui front end. Reads state and sends commands to the other layers; no business logic.
 
+// Release builds on Windows are GUI apps: no console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod files;
 mod os_pointer;
