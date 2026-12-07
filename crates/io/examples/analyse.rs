@@ -7,12 +7,13 @@ fn main() {
         let start = std::time::Instant::now();
         match dj_io::probe(path).and_then(|p| dj_io::analyse(path).map(|a| (p, a))) {
             Ok((p, a)) => println!(
-                "{arg}: {:.2}s {} Hz {} ch, waveform {:.2}s, BPM {:?} ({:?})",
+                "{arg}: {:.2}s {} Hz {} ch, waveform {:.2}s, BPM {:?}, first bar at {:?} s ({:?})",
                 p.duration,
                 p.sample_rate,
                 p.channels,
                 a.waveform.duration(),
                 a.bpm,
+                a.downbeat,
                 start.elapsed()
             ),
             Err(e) => println!("{arg}: error: {e}"),

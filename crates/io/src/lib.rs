@@ -1,12 +1,23 @@
-//! Reading audio files: probing, decoding, waveform summaries and BPM detection.
+//! File I/O: probing and decoding audio, waveform summaries, BPM detection, export encoding,
+//! project files and settings.
 //!
-//! Files are only ever opened for reading.
+//! Source audio files are only ever opened for reading.
 
 mod bpm;
 mod decode;
+pub mod export;
+mod ffmpeg;
+mod project_file;
+mod settings;
+mod stream;
 mod waveform;
 
 pub use decode::{Analysis, ProbeInfo, analyse, probe};
+pub use export::{BitDepth, ExportFormat, ExportSettings, export};
+pub use ffmpeg::{Ffmpeg, INSTALL_HELP as FFMPEG_INSTALL_HELP, find_ffmpeg};
+pub use project_file::{PROJECT_EXTENSION, load_project, save_project};
+pub use settings::Settings;
+pub use stream::StreamDecoder;
 pub use waveform::{Bin, Waveform};
 
 /// File extensions accepted for import.

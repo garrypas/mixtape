@@ -25,9 +25,11 @@ pub struct ProbeInfo {
 pub struct Analysis {
     pub waveform: Waveform,
     pub bpm: Option<f64>,
+    /// Time (seconds) of the first bar start, approximate. See [`crate::bpm::Tempo`].
+    pub downbeat: Option<f64>,
 }
 
-fn open(path: &Path) -> Result<Box<dyn FormatReader>, IoError> {
+pub(crate) fn open(path: &Path) -> Result<Box<dyn FormatReader>, IoError> {
     let file = File::open(path)?; // read-only
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -133,8 +135,10 @@ pub fn analyse(path: &Path) -> Result<Analysis, IoError> {
     }
 
     let wave = wave.ok_or_else(|| IoError("The file contains no audio.".into()))?;
+    let tempo = bpm.and_then(BpmDetector::finish);
     Ok(Analysis {
         waveform: wave.finish(),
-        bpm: bpm.and_then(BpmDetector::finish),
+        bpm: tempo.map(|t| t.bpm),
+        downbeat: tempo.map(|t| t.downbeat),
     })
 }

@@ -53,11 +53,44 @@ pub struct Editor {
     next_id: u64,
     /// `Some(pushed)` while a gesture (e.g. a drag) is open. The whole gesture is one undo step.
     gesture: Option<bool>,
+    /// Bumped on every change to the project or sources, so readers can tell when to refresh.
+    revision: u64,
 }
 
 impl Editor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Start from a saved project. Undo history starts empty.
+    pub fn from_parts(project: Project, sources: impl IntoIterator<Item = Source>) -> Self {
+        let sources: Sources = sources.into_iter().map(|s| (s.id, s)).collect();
+        let max_clip = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(|c| c.id.0)
+            .max()
+            .unwrap_or(0);
+        let max_source = sources.keys().map(|s| s.0).max().unwrap_or(0);
+        // Every clip must point at a known source.
+        let mut project = project;
+        for t in &mut project.tracks {
+            t.clips.retain(|c| sources.contains_key(&c.source));
+            t.clips
+                .sort_by(|a, b| a.timeline_start.total_cmp(&b.timeline_start));
+        }
+        Editor {
+            project,
+            sources,
+            next_id: max_clip.max(max_source),
+            ..Default::default()
+        }
+    }
+
+    /// Changes whenever the project or a source changes (including undo and redo).
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn project(&self) -> &Project {
@@ -96,6 +129,7 @@ impl Editor {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        self.revision += 1;
         self.sources.insert(
             id,
             Source {
@@ -106,14 +140,23 @@ impl Editor {
                 sample_rate,
                 channels,
                 detected_bpm: None,
+                downbeat: None,
             },
         );
         id
     }
 
+    pub fn set_downbeat(&mut self, id: SourceId, downbeat: Option<f64>) {
+        if let Some(s) = self.sources.get_mut(&id) {
+            s.downbeat = downbeat;
+            self.revision += 1;
+        }
+    }
+
     pub fn set_detected_bpm(&mut self, id: SourceId, bpm: Option<f64>) {
         if let Some(s) = self.sources.get_mut(&id) {
             s.detected_bpm = bpm;
+            self.revision += 1;
         }
     }
 
@@ -131,6 +174,7 @@ impl Editor {
         self.end_gesture();
         if let Some(p) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, p));
+            self.revision += 1;
         }
     }
 
@@ -138,6 +182,7 @@ impl Editor {
         self.end_gesture();
         if let Some(p) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.project, p));
+            self.revision += 1;
         }
     }
 
@@ -167,6 +212,7 @@ impl Editor {
                 self.undo.push(prev);
             }
             self.redo.clear();
+            self.revision += 1;
         }
         Ok(out)
     }
@@ -306,6 +352,46 @@ impl Editor {
             let mut clip = take_clip(p, id)?;
             f(&mut clip);
             insert_clip(p, s, track, clip)
+        })
+    }
+
+    /// Point clips at a replacement source file (added with [`Editor::add_source`]).
+    /// With `only`, just that clip changes; otherwise every clip using `old` does ("Replace all").
+    ///
+    /// Clips are shortened to fit a shorter file, and removed if nothing of them is left.
+    /// Fails, changing nothing, if a clip would then overlap the next clip on its track.
+    /// Undoable. Returns how many clips were removed.
+    pub fn replace_source(
+        &mut self,
+        old: SourceId,
+        new: SourceId,
+        only: Option<ClipId>,
+    ) -> Result<usize, EditError> {
+        let duration = self.sources.get(&new).ok_or(EditError::UnknownSource)?.duration;
+        self.edit(|p, s| {
+            let mut taken = Vec::new();
+            for (t, track) in p.tracks.iter_mut().enumerate() {
+                let (hit, keep): (Vec<Clip>, Vec<Clip>) =
+                    std::mem::take(&mut track.clips).into_iter().partition(|c| {
+                        c.source == old && only.is_none_or(|id| c.id == id)
+                    });
+                track.clips = keep;
+                taken.extend(hit.into_iter().map(|c| (t, c)));
+            }
+            if taken.is_empty() {
+                return Err(EditError::UnknownClip);
+            }
+            let mut removed = 0;
+            for (t, mut clip) in taken {
+                clip.source = new;
+                clip.source_end = clip.source_end.min(duration);
+                if clip.source_end - clip.source_start < MIN_CLIP_LEN {
+                    removed += 1;
+                    continue;
+                }
+                insert_clip(p, s, t, clip)?;
+            }
+            Ok(removed)
         })
     }
 
@@ -458,5 +544,47 @@ mod tests {
         e.undo();
         assert!(e.project().crossfader.points.is_empty());
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn replace_all_shortens_removes_and_undoes() {
+        let (mut e, s) = editor_with_source(300.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        e.trim_clip(a, 0.0, 200.0).unwrap(); // plays 0:00–3:20
+        let b = e.add_clip(1, s, 0.0).unwrap();
+        e.trim_clip(b, 240.0, 300.0).unwrap(); // plays 4:00–5:00
+        let short = e.add_source("moved.wav".into(), 180.0, 44100, 2);
+        assert_eq!(e.replace_source(s, short, None), Ok(1));
+        assert_eq!(e.project().tracks[1].clips.len(), 0);
+        let c = e.project().clip(a).unwrap();
+        assert_eq!((c.source, c.source_end), (short, 180.0));
+        e.undo();
+        assert_eq!(e.project().clip(a).unwrap().source, s);
+        assert_eq!(e.project().tracks[1].clips.len(), 1);
+    }
+
+    #[test]
+    fn replace_blocked_by_overlap() {
+        let (mut e, s) = editor_with_source(10.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        e.trim_clip(a, 0.0, 5.0).unwrap();
+        e.add_clip(0, s, 5.0).unwrap();
+        // Same length, but the new file's detected tempo makes the clip play slower and longer.
+        let slow = e.add_source("other.wav".into(), 10.0, 44100, 2);
+        e.set_detected_bpm(slow, Some(100.0));
+        e.set_target_bpm(a, Some(80.0)).unwrap(); // no base BPM yet: speed stays 1
+        assert_eq!(e.replace_source(s, slow, Some(a)), Err(EditError::Overlap));
+        assert_eq!(e.project().clip(a).unwrap().source, s);
+    }
+
+    #[test]
+    fn from_parts_keeps_ids_unique() {
+        let (mut e, s) = editor_with_source(10.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        let src: Vec<_> = e.sources().values().cloned().collect();
+        let mut e2 = Editor::from_parts(e.project().clone(), src);
+        assert!(!e2.can_undo());
+        let b = e2.add_clip(1, s, 0.0).unwrap();
+        assert_ne!(a, b);
     }
 }

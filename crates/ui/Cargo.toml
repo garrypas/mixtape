@@ -8,3 +8,12 @@ dj-core = { version = "0.1.0", path = "../core" }
 dj-engine = { version = "0.1.0", path = "../engine" }
 dj-io = { version = "0.1.0", path = "../io" }
 eframe = "0.38.0"
+rfd = "0.18.0"
+
+# Reading the pointer position during a file drop (winit doesn't report it).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSScreen", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

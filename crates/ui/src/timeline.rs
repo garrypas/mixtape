@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 
 use dj_core::editor::MIN_CLIP_LEN;
-use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, TrackParam};
+use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Source, TrackParam};
 
 use crate::{App, fmt_lane_value};
 
@@ -21,7 +21,7 @@ const SINGLE_LANE_H: f32 = 64.0;
 const GLOBAL_LANE_H: f32 = 48.0;
 const TRACK_GAP: f32 = 6.0;
 const HANDLE_H: f32 = 18.0;
-const EDGE_GRAB: f32 = 6.0;
+const EDGE_GRAB: f32 = 7.0;
 const POINT_GRAB: f32 = 7.0;
 
 const TRACK_COLOURS: [Color32; 2] = [
@@ -315,14 +315,14 @@ impl App {
                 if pos.x < x0 - EDGE_GRAB || pos.x > x1 + EDGE_GRAB {
                     continue;
                 }
-                let near_top = pos.y < row.top() + 4.0 + HANDLE_H + 14.0;
-                if (pos.x - x0).abs() <= EDGE_GRAB && near_top {
+                // Either side of a clip, at any height, trims it.
+                if (pos.x - x0).abs() <= EDGE_GRAB {
                     return Hit::ClipEdge {
                         id: c.id,
                         left: true,
                     };
                 }
-                if (pos.x - x1).abs() <= EDGE_GRAB && near_top {
+                if (pos.x - x1).abs() <= EDGE_GRAB {
                     return Hit::ClipEdge {
                         id: c.id,
                         left: false,
@@ -395,6 +395,35 @@ impl App {
         self.pointer(ui, &l, &resp);
         self.file_drop(ui, &l);
         self.paint(ui, &l);
+        self.missing_buttons(ui, &l);
+    }
+
+    /// Refresh / replace buttons on clips whose source file is missing.
+    fn missing_buttons(&mut self, ui: &mut Ui, l: &Layout) {
+        if self.missing.is_empty() {
+            return;
+        }
+        let left = l.area.left();
+        let mut spots = Vec::new();
+        for (rows, track) in l.tracks.iter().zip(&self.editor.project().tracks) {
+            let row = rows.clip;
+            for c in &track.clips {
+                if !self.missing.contains(&c.source) {
+                    continue;
+                }
+                let x0 = self.view.x(left, c.timeline_start).max(left);
+                let x1 = self.view.x(left, self.editor.clip_end(c)).min(l.area.right());
+                let r = Rect::from_x_y_ranges(x0 + 6.0..=x1 - 6.0, row.bottom() - 34.0..=row.bottom() - 10.0);
+                if r.width() > 90.0 {
+                    spots.push((r, c.source, c.id));
+                }
+            }
+        }
+        for (r, source, id) in spots {
+            ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+                ui.horizontal(|ui| self.missing_controls(ui, source, Some(id), true));
+            });
+        }
     }
 
     fn headers(&mut self, ui: &mut Ui, l: &Layout) {
@@ -411,7 +440,7 @@ impl App {
             );
             ui.scope_builder(UiBuilder::new().max_rect(clip_h.shrink(10.0)), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("Track {}", t + 1))
+                    egui::RichText::new(format!("Channel {}", t + 1))
                         .strong()
                         .size(15.0),
                 );
@@ -725,12 +754,20 @@ impl App {
                 i.pointer.latest_pos(),
             )
         });
+        // During a file drag egui's pointer position is stale (see os_pointer); ask the OS.
+        let pos = if hovering || !dropped.is_empty() {
+            crate::os_pointer::pointer_pos(ui.ctx()).or(pos)
+        } else {
+            pos
+        };
         let target = pos.and_then(|p| {
             l.track_at(p.y)
                 .map(|t| (t, self.view.t(l.area.left(), p.x).max(0.0)))
         });
 
         if hovering {
+            // No pointer events arrive during a drag, so redraw to keep the highlight under it.
+            ui.ctx().request_repaint();
             let painter = ui.painter();
             match target {
                 Some((t, time)) => {
@@ -751,7 +788,7 @@ impl App {
                     painter.text(
                         c.center(),
                         Align2::CENTER_CENTER,
-                        format!("Drop to add to Track {} at {}", t + 1, fmt_time(time)),
+                        format!("Drop to add to Channel {} at {}", t + 1, fmt_time(time)),
                         FontId::proportional(18.0),
                         Color32::WHITE,
                     );
@@ -768,7 +805,7 @@ impl App {
                         painter.text(
                             c.center(),
                             Align2::CENTER_CENTER,
-                            format!("Drop onto Track {}", t + 1),
+                            format!("Drop onto Channel {}", t + 1),
                             FontId::proportional(18.0),
                             Color32::WHITE,
                         );
@@ -778,8 +815,7 @@ impl App {
         }
 
         if !dropped.is_empty() {
-            // If the pointer position isn't known (some platforms don't report it during a drop),
-            // fall back to Track 1 at the cursor.
+            // If the pointer position can't be found, fall back to Track 1 at the cursor.
             let (track, time) = target.unwrap_or((0, self.cursor));
             let ctx = ui.ctx().clone();
             self.import(&ctx, dropped, track, time);
@@ -967,7 +1003,13 @@ impl App {
             se: 0,
         };
 
-        painter.rect_filled(r, rounding, Color32::from_gray(32).gamma_multiply(alpha));
+        let missing = self.missing.contains(&src.id);
+        let body_fill = if missing {
+            Color32::from_rgb(70, 24, 24)
+        } else {
+            Color32::from_gray(32)
+        };
+        painter.rect_filled(r, rounding, body_fill.gamma_multiply(alpha));
         let handle = Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + HANDLE_H));
         let handle_fill = if selected {
             Color32::from_gray(200)
@@ -978,9 +1020,14 @@ impl App {
 
         // Title: name and tempo.
         let mut title = src.name.clone();
+        if missing {
+            title = format!("⚠ Missing: {title}");
+        }
         match (c.base_bpm(src), c.target_bpm) {
-            (Some(b), Some(t)) => title += &format!("  ·  {b:.1} → {t:.1} BPM"),
-            (Some(b), None) => title += &format!("  ·  {b:.1} BPM"),
+            (Some(b), Some(t)) => {
+                title += &format!("  ·  {} → {} BPM", crate::fmt_bpm(b), crate::fmt_bpm(t))
+            }
+            (Some(b), None) => title += &format!("  ·  {} BPM", crate::fmt_bpm(b)),
             (None, _) if self.analysing.contains(&src.id) => title += "  ·  analysing…",
             _ => {}
         }
@@ -1042,6 +1089,16 @@ impl App {
                     }
                 }
             }
+            None if missing => {
+                let text_painter = painter.with_clip_rect(body.intersect(area));
+                text_painter.text(
+                    Pos2::new(body.left().max(area.left()) + 8.0, body.top() + 14.0),
+                    Align2::LEFT_CENTER,
+                    format!("File not found: {}", src.path.display()),
+                    FontId::proportional(12.0),
+                    Color32::from_rgb(255, 140, 140),
+                );
+            }
             None => {
                 painter.text(
                     body.center(),
@@ -1057,12 +1114,81 @@ impl App {
             }
         }
 
-        let border = if selected {
+        if !missing {
+            self.paint_beat_grid(painter, c, src, body, alpha);
+        }
+
+        let border = if missing {
+            Stroke::new(2.0, Color32::from_rgb(220, 60, 60))
+        } else if selected {
             Stroke::new(2.0, Color32::WHITE)
         } else {
             Stroke::new(1.0, colour.gamma_multiply(alpha))
         };
         painter.rect_stroke(r, rounding, border, StrokeKind::Inside);
+    }
+
+    /// Approximate kick positions: a line per bar with its number, and per beat when zoomed in.
+    /// Bars count from the first detected bar start in the file, so the numbers stay with the
+    /// music however the clip is trimmed.
+    fn paint_beat_grid(&self, painter: &egui::Painter, c: &Clip, src: &Source, body: Rect, alpha: f32) {
+        let (Some(bpm), Some(first)) = (c.base_bpm(src), src.downbeat) else {
+            return;
+        };
+        let area = painter.clip_rect().intersect(body);
+        if area.width() <= 0.0 || bpm <= 0.0 {
+            return;
+        }
+        let left = painter.clip_rect().left();
+        let speed = c.speed(src);
+        let beat = 60.0 / bpm; // in source seconds
+        let bar = 4.0 * beat;
+        let px_beat = (beat / speed * self.view.px_per_sec) as f32;
+        let px_bar = 4.0 * px_beat;
+        if px_bar < 3.0 {
+            return;
+        }
+        // Label often enough to read, in phrase-friendly steps (1, 5, 9… or 1, 9, 17…).
+        let label_every = [1, 2, 4, 8, 16, 32, 64, 128]
+            .into_iter()
+            .find(|n| *n as f32 * px_bar >= 28.0)
+            .unwrap_or(256);
+        let x_of = |s: f64| self.view.x(left, c.timeline_start + (s - c.source_start) / speed);
+        let s0 = c.source_time_at(src, self.view.t(left, area.left())).max(c.source_start);
+        let s1 = c.source_time_at(src, self.view.t(left, area.right())).min(c.source_end);
+        let white = |a: f32| Color32::from_white_alpha((a * alpha) as u8);
+        let k0 = ((s0 - first) / bar).floor().max(0.0) as i64;
+        let k1 = ((s1 - first) / bar).ceil() as i64;
+        for k in k0..=k1 {
+            for b in 0..4 {
+                if b > 0 && px_beat < 8.0 {
+                    break;
+                }
+                let s = first + k as f64 * bar + b as f64 * beat;
+                if s < c.source_start || s > c.source_end {
+                    continue;
+                }
+                let x = x_of(s);
+                if x < area.left() || x > area.right() {
+                    continue;
+                }
+                let stroke = if b == 0 {
+                    Stroke::new(1.0, white(90.0))
+                } else {
+                    Stroke::new(1.0, white(35.0))
+                };
+                painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], stroke);
+                if b == 0 && k % label_every == 0 {
+                    painter.text(
+                        Pos2::new(x + 3.0, body.top() + 2.0),
+                        Align2::LEFT_TOP,
+                        (k + 1).to_string(),
+                        FontId::proportional(10.0),
+                        white(200.0),
+                    );
+                }
+            }
+        }
     }
 
     fn paint_lane(&self, painter: &egui::Painter, lane: LaneRef, rect: Rect) {

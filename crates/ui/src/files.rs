@@ -1,0 +1,583 @@
+//! Project files, missing source files, export and settings.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+
+use eframe::egui::{self, RichText};
+
+use dj_core::{ClipId, Editor, SourceId};
+use dj_engine::Renderer;
+use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION};
+
+use crate::App;
+use crate::timeline::fmt_time;
+
+/// Something that would throw away unsaved changes, waiting for the user to decide.
+#[derive(Clone, Debug)]
+pub enum Pending {
+    New,
+    Open,
+    Quit,
+}
+
+pub struct ExportDialog {
+    pub settings: ExportSettings,
+    pub whole: bool,
+    pub from: String,
+    pub to: String,
+}
+
+pub struct ExportJob {
+    pub path: PathBuf,
+    pub done: Arc<AtomicU64>,
+    pub total: u64,
+    pub cancel: Arc<AtomicBool>,
+    pub result: mpsc::Receiver<Result<(), String>>,
+}
+
+/// Parse "m:ss.s", "h:mm:ss" or plain seconds.
+fn parse_time(s: &str) -> Option<f64> {
+    let mut t = 0.0;
+    for part in s.trim().split(':') {
+        t = t * 60.0 + part.trim().parse::<f64>().ok()?;
+    }
+    (t.is_finite() && t >= 0.0).then_some(t)
+}
+
+impl App {
+    // ------------------------------------------------------------------ project files
+
+    pub fn is_dirty(&self) -> bool {
+        self.editor.revision() != self.saved_revision
+    }
+
+    pub fn project_name(&self) -> String {
+        self.project_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+
+    /// Run `action` now, or ask first if there are unsaved changes.
+    pub fn request(&mut self, ctx: &egui::Context, action: Pending) {
+        if self.is_dirty() {
+            self.pending = Some(action);
+        } else {
+            self.run(ctx, action);
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, action: Pending) {
+        match action {
+            Pending::New => self.reset(Editor::new(), None),
+            Pending::Open => self.open_dialog(ctx),
+            Pending::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn reset(&mut self, editor: Editor, path: Option<PathBuf>) {
+        self.stop_playback(false);
+        self.editor = editor;
+        self.saved_revision = self.editor.revision();
+        self.project_path = path;
+        self.waves.clear();
+        self.analysing.clear();
+        self.keep_bpm.clear();
+        self.missing.clear();
+        self.replacing.clear();
+        self.selected = None;
+        self.cursor = 0.0;
+        self.bpm_text = None;
+        self.meter.reset();
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Open project")
+            .add_filter("DJ Mix project", &[PROJECT_EXTENSION])
+            .pick_file()
+        else {
+            return;
+        };
+        self.open_project(ctx, path);
+    }
+
+    pub fn open_project(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let (project, sources) = match dj_io::load_project(&path) {
+            Ok(x) => x,
+            Err(e) => {
+                self.alert = Some(format!("Couldn't open “{}”: {e}", path.display()));
+                return;
+            }
+        };
+        self.reset(Editor::from_parts(project, sources), Some(path));
+        let ids: Vec<SourceId> = self.editor.sources().keys().copied().collect();
+        for id in ids {
+            let p = self.editor.sources()[&id].path.clone();
+            if p.is_file() {
+                self.keep_bpm.insert(id);
+                self.analyse(ctx, id, p);
+            } else {
+                self.missing.insert(id);
+            }
+        }
+        self.view.fit(self.project_end().max(30.0));
+        if !self.missing.is_empty() {
+            self.alert = Some(format!(
+                "{} source file{} can't be found. Their clips are marked as missing: check again or choose a replacement for each.",
+                self.missing.len(),
+                if self.missing.len() == 1 { "" } else { "s" }
+            ));
+        }
+    }
+
+    /// Save to the current file, or ask where. Returns true if saved.
+    pub fn save(&mut self, save_as: bool) -> bool {
+        let path = match (&self.project_path, save_as) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let Some(mut p) = rfd::FileDialog::new()
+                    .set_title("Save project")
+                    .add_filter("DJ Mix project", &[PROJECT_EXTENSION])
+                    .set_file_name(format!("{}.{PROJECT_EXTENSION}", self.project_name()))
+                    .save_file()
+                else {
+                    return false;
+                };
+                if p.extension().is_none_or(|e| e != PROJECT_EXTENSION) {
+                    p.set_extension(PROJECT_EXTENSION);
+                }
+                p
+            }
+        };
+        // Only sources that clips use (or could get back with undo) need saving; keep them all.
+        match dj_io::save_project(&path, self.editor.project(), self.editor.sources().values()) {
+            Ok(()) => {
+                self.project_path = Some(path);
+                self.saved_revision = self.editor.revision();
+                true
+            }
+            Err(e) => {
+                self.alert = Some(format!("Couldn't save: {e}"));
+                false
+            }
+        }
+    }
+
+    pub fn unsaved_modal(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending.clone() else { return };
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Save changes?");
+            ui.add_space(4.0);
+            ui.label(format!("“{}” has unsaved changes.", self.project_name()));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    choice = Some(1);
+                }
+                if ui.button("Don't save").clicked() {
+                    choice = Some(2);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(0);
+                }
+            });
+        });
+        match choice {
+            Some(1) => {
+                self.pending = None;
+                if self.save(false) {
+                    self.run(ctx, action);
+                }
+            }
+            Some(2) => {
+                self.pending = None;
+                self.saved_revision = self.editor.revision();
+                self.run(ctx, action);
+            }
+            Some(_) => self.pending = None,
+            None => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ missing files
+
+    /// Clips using `source`.
+    pub fn clips_using(&self, source: SourceId) -> usize {
+        self.editor
+            .project()
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.source == source)
+            .count()
+    }
+
+    /// Check the original path again.
+    pub fn refresh_missing(&mut self, ctx: &egui::Context, source: SourceId) {
+        let Some(path) = self.editor.source(source).map(|s| s.path.clone()) else { return };
+        if path.is_file() {
+            self.missing.remove(&source);
+            self.keep_bpm.insert(source);
+            self.analyse(ctx, source, path);
+        } else {
+            self.alert = Some(format!("Still not found: {}", path.display()));
+        }
+    }
+
+    /// Pick a replacement for a missing file, for one clip (`only`) or all its clips.
+    pub fn choose_replacement(&mut self, ctx: &egui::Context, old: SourceId, only: Option<ClipId>) {
+        let Some(src) = self.editor.source(old).cloned() else { return };
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(format!("Choose a replacement for “{}”", src.name))
+            .add_filter("Audio", &dj_io::INPUT_EXTENSIONS);
+        if let Some(dir) = src.path.parent().filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.pick_file() else { return };
+        let info = match dj_io::probe(&path) {
+            Ok(i) => i,
+            Err(e) => {
+                self.alert = Some(format!("Couldn't read “{}”: {e}", path.display()));
+                return;
+            }
+        };
+        let new = self.editor.add_source(path.clone(), info.duration, info.sample_rate, info.channels);
+        // Applied once the file is analysed, so its tempo (and so the clips' length) is known.
+        self.replacing.insert(new, (old, only));
+        self.analyse(ctx, new, path);
+    }
+
+    /// Called when a replacement file has been analysed.
+    pub fn finish_replacement(&mut self, new: SourceId) {
+        let Some((old, only)) = self.replacing.remove(&new) else { return };
+        match self.editor.replace_source(old, new, only) {
+            Ok(0) => {}
+            Ok(n) => {
+                self.alert = Some(format!(
+                    "The replacement is shorter than the original. {n} clip{} played only the missing part and {} removed. Undo to try another file.",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "was" } else { "were" },
+                ))
+            }
+            Err(dj_core::EditError::Overlap) => {
+                self.alert = Some(
+                    "The replacement can't be used: with it, a clip would be longer and overlap the next clip on its track.".into(),
+                )
+            }
+            Err(e) => self.alert = Some(e.to_string()),
+        }
+    }
+
+    pub fn missing_controls(&mut self, ui: &mut egui::Ui, source: SourceId, clip: Option<ClipId>, compact: bool) {
+        let ctx = ui.ctx().clone();
+        let shared = self.clips_using(source) > 1;
+        if ui
+            .button(if compact { "⟳" } else { "⟳ Check again" })
+            .on_hover_text("Look for the file at its original location again")
+            .clicked()
+        {
+            self.refresh_missing(&ctx, source);
+        }
+        if ui
+            .button(if compact { "Replace…" } else { "Choose replacement…" })
+            .on_hover_text("Pick the file from its new location, for this clip")
+            .clicked()
+        {
+            self.choose_replacement(&ctx, source, clip);
+        }
+        if shared
+            && ui
+                .button("Replace all…")
+                .on_hover_text("Use the new file for every clip that uses this file")
+                .clicked()
+        {
+            self.choose_replacement(&ctx, source, None);
+        }
+    }
+
+    // ------------------------------------------------------------------ export
+
+    pub fn open_export(&mut self) {
+        if self.project_end() <= 0.0 {
+            self.alert = Some("There's nothing to export yet: add some clips first.".into());
+            return;
+        }
+        let mut settings = self.settings.export;
+        if !settings.format.available(self.ffmpeg.as_ref()) {
+            settings.format = ExportFormat::Flac;
+        }
+        settings.normalise();
+        self.export_dialog = Some(ExportDialog {
+            settings,
+            whole: true,
+            from: fmt_time(0.0),
+            to: fmt_time(self.project_end()),
+        });
+    }
+
+    pub fn export_window(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.export_job {
+            let mut cancel = false;
+            let frac = job.done.load(Ordering::Relaxed) as f32 / job.total.max(1) as f32;
+            egui::Modal::new(egui::Id::unique("export_progress")).show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Exporting…");
+                ui.label(job.path.display().to_string());
+                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                cancel = ui.button("Cancel").clicked();
+            });
+            if cancel {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            if let Ok(r) = job.result.try_recv() {
+                let path = job.path.clone();
+                self.export_job = None;
+                match r {
+                    Ok(()) => self.info = Some(format!("Exported to {}", path.display())),
+                    Err(e) if e == CANCELLED => {}
+                    Err(e) => self.alert = Some(format!("Export failed: {e}")),
+                }
+            }
+            return;
+        }
+
+        let Some(d) = &mut self.export_dialog else { return };
+        let ff = self.ffmpeg.as_ref();
+        let mut go = false;
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Export mix");
+            ui.add_space(6.0);
+            egui::Grid::new("export_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Format");
+                let before = d.settings.format;
+                egui::ComboBox::from_id_salt("exp_fmt")
+                    .selected_text(d.settings.format.label())
+                    .show_ui(ui, |ui| {
+                        for f in ExportFormat::ALL {
+                            let ok = f.available(ff);
+                            let r = ui.add_enabled(
+                                ok,
+                                egui::Button::selectable(d.settings.format == f, f.label()),
+                            );
+                            let r = if ok { r } else { r.on_disabled_hover_text(dj_io::FFMPEG_INSTALL_HELP) };
+                            if r.clicked() {
+                                d.settings.format = f;
+                            }
+                        }
+                    });
+                if d.settings.format != before {
+                    d.settings.normalise();
+                }
+                ui.end_row();
+
+                ui.label("Sample rate");
+                let before = d.settings.sample_rate;
+                egui::ComboBox::from_id_salt("exp_rate")
+                    .selected_text(format!("{} Hz", d.settings.sample_rate))
+                    .show_ui(ui, |ui| {
+                        for &r in d.settings.format.sample_rates() {
+                            ui.selectable_value(&mut d.settings.sample_rate, r, format!("{r} Hz"));
+                        }
+                    });
+                if d.settings.sample_rate != before {
+                    d.settings.normalise();
+                }
+                ui.end_row();
+
+                let depths = d.settings.format.bit_depths();
+                if !depths.is_empty() {
+                    ui.label("Bit depth");
+                    egui::ComboBox::from_id_salt("exp_depth")
+                        .selected_text(d.settings.bit_depth.label())
+                        .show_ui(ui, |ui| {
+                            for &b in depths {
+                                ui.selectable_value(&mut d.settings.bit_depth, b, b.label());
+                            }
+                        });
+                    ui.end_row();
+                }
+                let rates = d.settings.format.bitrates(d.settings.sample_rate);
+                if !rates.is_empty() {
+                    ui.label("Bitrate");
+                    egui::ComboBox::from_id_salt("exp_br")
+                        .selected_text(format!("{} kbit/s", d.settings.bitrate))
+                        .show_ui(ui, |ui| {
+                            for &b in rates {
+                                ui.selectable_value(&mut d.settings.bitrate, b, format!("{b} kbit/s"));
+                            }
+                        });
+                    ui.end_row();
+                }
+
+                ui.label("Range");
+                ui.vertical(|ui| {
+                    ui.radio_value(&mut d.whole, true, "Whole timeline");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut d.whole, false, "From");
+                        ui.add_enabled(!d.whole, egui::TextEdit::singleline(&mut d.from).desired_width(70.0));
+                        ui.label("to");
+                        ui.add_enabled(!d.whole, egui::TextEdit::singleline(&mut d.to).desired_width(70.0));
+                    });
+                });
+                ui.end_row();
+            });
+            if ff.is_none() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(dj_io::FFMPEG_INSTALL_HELP).weak().small());
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                go = ui.button("Export…").clicked();
+                close = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if close {
+            self.export_dialog = None;
+        } else if go {
+            self.start_export();
+        }
+    }
+
+    fn start_export(&mut self) {
+        let Some(d) = &self.export_dialog else { return };
+        let settings = d.settings;
+        let end = self.project_end();
+        let (from, to) = if d.whole {
+            (0.0, end)
+        } else {
+            match (parse_time(&d.from), parse_time(&d.to)) {
+                (Some(a), Some(b)) if b > a => (a, b),
+                _ => {
+                    self.alert = Some("Enter a time range like 1:30 to 4:15 (end after start).".into());
+                    return;
+                }
+            }
+        };
+        let ext = settings.format.extension();
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Export mix")
+            .add_filter(settings.format.label(), &[ext])
+            .set_file_name(format!("{}.{ext}", self.project_name()))
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ext)) {
+            path.set_extension(ext);
+        }
+        self.export_dialog = None;
+        self.settings.export = settings;
+        self.settings.save();
+
+        let rate = settings.sample_rate;
+        let total = ((to - from) * rate as f64).round() as u64;
+        let done = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let mut renderer = Renderer::new(self.snapshot(), self.opener.clone(), rate);
+        renderer.seek(from);
+        let protected: Vec<PathBuf> = self.editor.sources().values().map(|s| s.path.clone()).collect();
+        let ffmpeg = self.ffmpeg.clone();
+        let (job_done, job_cancel, job_path) = (done.clone(), cancel.clone(), path.clone());
+        std::thread::spawn(move || {
+            let mut left = total;
+            let mut pull = |buf: &mut [f32]| -> Result<usize, String> {
+                if job_cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED.into());
+                }
+                let n = ((buf.len() / 2) as u64).min(left) as usize;
+                renderer.render(&mut buf[..n * 2]);
+                left -= n as u64;
+                job_done.fetch_add(n as u64, Ordering::Relaxed);
+                Ok(n)
+            };
+            let r = dj_io::export(&job_path, &settings, ffmpeg.as_ref(), &protected, &mut pull);
+            let _ = tx.send(r.map_err(|e| e.0));
+        });
+        self.export_job = Some(ExportJob { path, done, total, cancel, result: rx });
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    pub fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        let mut changed = false;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("FFmpeg (for MP3 and M4A export)").strong());
+                match &self.ffmpeg {
+                    Some(f) => {
+                        ui.label(format!("Using {}", f.path.display()));
+                        ui.label(RichText::new(&f.version).weak().small());
+                        let enc = |e: &Option<String>| e.clone().unwrap_or_else(|| "not available".into());
+                        ui.label(RichText::new(format!(
+                            "MP3 encoder: {} · AAC encoder: {}",
+                            enc(&f.mp3_encoder),
+                            enc(&f.aac_encoder)
+                        )).weak().small());
+                    }
+                    None => {
+                        ui.label(RichText::new("FFmpeg wasn't found.").color(ui.visuals().warn_fg_color));
+                        ui.label(RichText::new(dj_io::FFMPEG_INSTALL_HELP).weak().small());
+                    }
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Choose FFmpeg…").clicked()
+                        && let Some(p) = rfd::FileDialog::new().set_title("Locate FFmpeg").pick_file()
+                    {
+                        self.settings.ffmpeg_path = Some(p);
+                        changed = true;
+                    }
+                    if ui
+                        .add_enabled(self.settings.ffmpeg_path.is_some(), egui::Button::new("Find automatically"))
+                        .on_hover_text("Search the PATH instead of using a chosen location")
+                        .clicked()
+                    {
+                        self.settings.ffmpeg_path = None;
+                        changed = true;
+                    }
+                });
+                if let Some(p) = &self.settings.ffmpeg_path {
+                    ui.label(RichText::new(format!("Chosen location: {}", p.display())).weak().small());
+                }
+            });
+        self.show_settings = open;
+        if changed {
+            self.ffmpeg = dj_io::find_ffmpeg(self.settings.ffmpeg_path.as_deref());
+            if self.ffmpeg.is_none() && self.settings.ffmpeg_path.is_some() {
+                self.alert = Some("That file doesn't look like a working FFmpeg.".into());
+            }
+            self.settings.save();
+        }
+    }
+}
+
+const CANCELLED: &str = "Export cancelled.";
+
+#[cfg(test)]
+mod tests {
+    use super::parse_time;
+
+    #[test]
+    fn parses_times() {
+        assert_eq!(parse_time("90"), Some(90.0));
+        assert_eq!(parse_time("1:30.5"), Some(90.5));
+        assert_eq!(parse_time("1:00:00"), Some(3600.0));
+        assert_eq!(parse_time("x"), None);
+    }
+}

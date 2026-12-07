@@ -4,73 +4,77 @@ Last updated: 2026-12-07. Requirements are in [AGENTS.md](AGENTS.md); this file 
 
 ## Summary
 
-A UI prototype is built, so the layout and interactions can be iterated on. Editing works end to end in memory. There is no audio output, export or saving yet.
+Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
-- Workspace builds with no warnings.
-- 13 unit tests pass (`cargo test --workspace`).
-- Toolchain: Rust 1.100 (installed with rustup), egui/eframe 0.38, Symphonia 0.6.
+- Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
+- 32 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
 
 ## Crates
 
 | Crate | State |
 |---|---|
-| `core` (`dj-core`) | Done for the prototype: project model, clips, automation lanes, EQ mode, crossfader curves, overlap rules, undo/redo. |
-| `io` (`dj-io`) | Decoding, waveform summaries and BPM detection done. Export and project save/load not started. |
-| `engine` (`dj-engine`) | Meter behaviour and a preview level estimate only. No audio thread, playback or DSP. |
-| `ui` (`dj-ui`) | Prototype UI done (see below). |
+| `core` | Project model, editing rules, undo/redo, serde derives, EQ band filter parameters, loading from saved state, undoable source replacement. |
+| `engine` | Renderer (resampling, time-stretching, EQ, volume, crossfader, master), real-time `Player`, sample-accurate meter. |
+| `io` | Decoding (whole-file analysis and seekable streaming), BPM detection, waveforms, export (WAV, AIFF, FLAC native; MP3, M4A via FFmpeg), FFmpeg detection, project files, settings. |
+| `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
-## Working
+## Added in this round
 
-**Import**
-- Drag MP3, FLAC, WAV, AIFF or M4A files onto Track 1 or Track 2. A drop that would overlap a clip is refused with an alert.
-- Each file is decoded on a background thread to build its waveform and detect its BPM. All five formats tested with a generated 126 BPM file; detection gave 126.0 for each.
+**Playback**
+- Play from the cursor (Space or ▶), Pause (P or ⏸) keeps the position, Stop (Space or ⏹) returns to where playback started. Clicking the timeline while playing plays from there. Playback stops at the end of the last clip.
+- Edits made while playing are heard straight away.
+- Meter: measured on the audio thread, every sample. Clip indicator lights after 4 consecutive samples at full scale.
 
-**Timeline**
-- Ruler, cursor and playhead.
-- Clips drawn as stereo waveforms (peak with RMS inside, like Audacity).
-- Move clips by their top bar, within or between tracks. A green or red outline shows whether the drop fits.
-- Trim by dragging clip edges. Split at the cursor (S). Delete (Delete/Backspace).
-- Zoom with ⌘/Ctrl+scroll, pinch, ⌘1/⌘3 or the toolbar. Scroll to pan.
+**DSP**
+- Resampling: Kaiser-windowed sinc. 1x/2x/4x = 8/16/32 zero crossings, with finer kernel tables. Anti-aliasing cutoff follows the speed.
+- Preserve key: phase vocoder (4096-point FFT at 44.1/48 kHz, 4x overlap) with identity phase locking.
+- EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed.
+- Worst case (two tracks, 4x quality, one time-stretched, EQ on) renders at about 69x real time in release.
 
-**Automation and mixer**
-- Each track shows all its lanes: Volume, Low, Low-mid, Mid, Treble. Low-mid is hidden in 3-band mode. Falls back to one lane per track with a menu when the window is too short.
-- Lane colours, the same on both tracks: Volume white, Low blue, Low-mid purple, Mid green, Treble yellow. Crossfader pink.
-- Crossfader and master volume lanes.
-- Click a lane to add a point, drag to move, right-click to delete.
-- Mixer panel: EQ and volume knobs per track, master volume knob, crossfader. Changing one writes an automation point at the cursor.
-- Knobs, fader and lane points snap to 0 dB or centre like a detent. Double-click resets.
-- EQ mode (4-band/3-band) and crossfader curve (Smooth, Linear, Sharp cut) selectable.
+**Export** (⌘E)
+- FLAC 16/24-bit, WAV 16/24/32/32-float, AIFF 16/24/32, at 8–192 kHz. 16- and 24-bit use TPDF dither.
+- MP3 (libmp3lame) and M4A (libfdk_aac, aac_at or aac, best available) through FFmpeg, with the sample rates and bitrates those formats allow. Disabled with install instructions if FFmpeg isn't found. FFmpeg is looked for on the PATH and in the Homebrew folders, or at a location set in Settings.
+- Whole timeline or a typed time range. Progress bar with Cancel. Writes to a temporary file and renames, so a cancelled export leaves nothing.
+- Refuses to write over any of the project's source files.
 
-**Clip inspector**
-- Detected BPM, BPM override (clearable), target BPM (clearable).
-- Preserve key checkbox and 1x/2x/4x resampling quality.
-- A tempo change that would overlap the next clip is blocked with an alert.
+**Projects**
+- New, Open, Save, Save as (⌘N, ⌘O, ⌘S, ⇧⌘S) from the ☰ menu. Asks to save unsaved changes before New, Open or quitting. The window title shows the project name and a • when unsaved.
+- A project path can be passed on the command line.
 
-**Other**
-- Undo/redo for all edits. A drag is one undo step.
-- Play moves the playhead. The meter shows levels estimated from the waveforms, track volume, crossfader and master volume. EQ isn't applied to the estimate.
-- Level meter styled after Audacity: dB scale to −60, peak bar with RMS inside, 3-second peak hold, clip indicator, 30 updates per second.
+**Missing files**
+- Missing clips are drawn red with the missing path, and have ⟳ (check again), Replace… and, when the file is shared by several clips, Replace all… buttons on the clip and in the clip inspector.
+- A replacement is analysed first so its tempo is known, then applied. Shorter files shorten clips, or remove clips with nothing left (with a message). A replacement that would overlap is refused. Undo restores the missing state.
 
-## Not built yet
+**Skill**
+- `dj-mixer-eq`: Xone:92 MK2 bands from Allen & Heath's spec sheet; DJM-750MK2 mid from Pioneer's specs, shelf turnovers estimated.
 
-- Audio playback (audio thread and output device).
-- DSP: resampling with oversampling, time-stretching for Preserve key, EQ filters, true sample-accurate metering.
-- Export (FLAC/WAV/AIFF natively; MP3/M4A via FFmpeg) and the export dialog. The toolbar button is disabled.
-- Project save/load. The toolbar button is disabled.
-- Missing source file handling (refresh, choose replacement, replace all).
-- Research of the Allen & Heath and DJM-750MK2 EQ band frequencies, stored as the `dj-mixer-eq` skill.
+**UI fixes (2026-12-07)**
+- The output meter is vertical, under the master volume knob in the mixer.
+- Clips trim from either edge at any height (previously only near the top corner).
+- Beat grid on clips: a numbered line per bar, plus beat lines when zoomed in. Labels thin out to every 2, 4, 8… bars when zoomed out. Bars count from the first detected bar start in the file, so numbers stay with the music when a clip is trimmed. Beat phase: the low-band energy is folded at the beat period, and the beat is placed where the energy jumps from quiet to loud for about 90 ms (a kick's body), not on the sharpest attack, which in some tracks is the off-beat bass. Bar start: where kicks come back after 4+ quiet beats (the start of the track, drops after breakdowns), with bars assumed to be 4 beats. Checked on 2D – Hymn: the drop at 1:12.19 lands on bar 49 within 6 ms. Projects saved before this change keep their old grid until the track is re-imported.
+
+## Verified
+
+- Unit tests for every DSP stage (resampler accuracy for all three qualities, time-stretch keeps pitch and level, EQ responses, meter clip runs), rendering (placement, bit-exact passthrough, tempo, automation), project round-trip, all native export formats decoded back, MP3/M4A export through FFmpeg, replacement rules.
+- End-to-end: WAV, FLAC and MP3 files decoded through the real decoder and renderer land at exactly the right sample after seeking.
+- Real output device: playback starts, the position advances and stops cleanly.
+- The release app launches and loads a project with one missing file without errors.
 
 ## Known limitations
 
-- Not yet confirmed whether macOS reports the pointer position during a file drop. If it doesn't, dropped files go to Track 1 at the cursor.
-- BPM detection is a simple onset/autocorrelation estimate. It's only been tested on a synthetic beat; real tracks may give half or double tempo (the override covers this).
-- The meter's clipping indicator is approximated from waveform summaries (peak above full scale), not 4 consecutive clipped samples. That needs the real audio engine.
-- The meter defaults (30 per second, −60 dB, 3-second hold) are believed to match Audacity but weren't confirmed in its manual.
-- The UI has no automated tests; it has only been checked by hand.
+- **Not yet listened to.** Playback and DSP are covered by tests, but nobody has judged the sound by ear: time-stretch quality on real music (transients can soften), EQ feel and the estimated DJM shelf frequencies all need a listening pass.
+- The new UI (menus, export dialog, missing-file buttons) has been built and launched but not clicked through by hand.
+- FLAC export holds the compressed file in memory until it's written (about 300 MB for an hour at 16-bit).
+- AIFF export is limited to 4 GB (about 6 hours at 44.1 kHz/24-bit); the app says so if exceeded.
+- File dialogs block the window while open.
+- Output goes to the system's default device at its default rate; there's no device picker.
+- BPM detection: a coarse autocorrelation estimate, then refined over the whole track with a Fourier comb (beat frequency plus 8 harmonics) to about 0.005 BPM. The onset envelope is low-passed before decimating, so sustained bass ripple can't alias into the comb. On real tracks, the two halves of a track analysed separately agree to within 0.005 BPM. Estimates under 90 BPM are doubled, since half-time is the usual error. Tracks whose tempo really changes (live drums, tempo ramps) aren't modelled. Set `DJ_BPM_DEBUG=1` to print how well the beat grid fits.
+- Projects saved before this change keep their old, less precise detected BPMs (saved BPMs aren't re-detected on load). Re-import those files to get the new values.
+- File drops: winit reports no pointer position during a drag, so the app reads it from the OS (AppKit on macOS, `GetCursorPos` on Windows). The Windows path hasn't been built or tested on Windows yet.
 
 ## Suggested next steps
 
-1. Audio playback in `engine`: decode clips, apply volume, crossfader and master, and drive the real meter.
-2. Resampling and time-stretching per clip, then EQ.
-3. Project save/load, then missing-file handling.
-4. Export.
+1. Listen: tempo changes at each quality, Preserve key on real tracks, EQ kills and boosts, crossfader curves.
+2. Click through save/load, export (all formats) and missing-file replacement by hand.
+3. Test on Windows.

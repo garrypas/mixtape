@@ -1,5 +1,8 @@
 //! egui front end. Reads state and sends commands to the other layers; no business logic.
 
+mod audio;
+mod files;
+mod os_pointer;
 mod timeline;
 mod widgets;
 
@@ -13,8 +16,10 @@ use dj_core::{
     ClipId, CrossfaderCurve, EditError, Editor, EqMode, LaneRange, LaneRef, Oversampling, SourceId,
     TrackParam,
 };
-use dj_engine::{LevelSource, METER_HZ, Meter, preview_levels};
-use dj_io::{Analysis, IoError, Waveform};
+use dj_engine::{METER_HZ, Meter, Player, Snapshot, SourceOpener};
+use dj_io::{Analysis, Ffmpeg, IoError, Settings, Waveform};
+
+use files::{ExportDialog, ExportJob, Pending};
 
 use timeline::{Drag, View};
 use widgets::{crossfader, fmt_db, knob, level_meter};
@@ -28,10 +33,18 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
+    // A project file can be passed on the command line (or by the OS when opening one).
+    let open = std::env::args_os().nth(1).map(PathBuf::from);
     eframe::run_native(
         "DJ Mix",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            if let Some(p) = open {
+                app.open_project(&cc.egui_ctx, p);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -53,6 +66,17 @@ pub struct App {
     lane_param: [TrackParam; 2],
     drag: Drag,
     alert: Option<String>,
+    /// A non-error message (e.g. export finished).
+    info: Option<String>,
+
+    player: Player,
+    opener: Arc<dyn SourceOpener>,
+    /// Where the cursor was when playback started; Stop returns there.
+    play_start: f64,
+    /// Cursor position playback last set, to notice when the user moves the cursor.
+    play_cursor: f64,
+    /// Editor revision last handed to the player.
+    sent_revision: u64,
 
     meter: Meter,
     meter_clock: f64,
@@ -60,26 +84,36 @@ pub struct App {
 
     /// Text being typed into the clip inspector's BPM fields: (clip, override, target).
     bpm_text: Option<(ClipId, String, String)>,
-}
 
-/// Lets the engine read waveform summaries for the preview meter.
-struct Waves<'a>(&'a HashMap<SourceId, Arc<Waveform>>);
+    project_path: Option<PathBuf>,
+    saved_revision: u64,
+    pending: Option<Pending>,
+    quitting: bool,
+    title: String,
+    /// Sources loaded from a project: analysis supplies only the waveform, keeping the saved BPM.
+    keep_bpm: HashSet<SourceId>,
+    /// Sources whose files can't be found.
+    missing: HashSet<SourceId>,
+    /// Replacement source → (missing source, only this clip).
+    replacing: HashMap<SourceId, (SourceId, Option<ClipId>)>,
 
-impl LevelSource for Waves<'_> {
-    fn levels(&self, source: SourceId, ch: usize, from: f64, to: f64) -> Option<(f32, f32)> {
-        self.0
-            .get(&source)?
-            .summary(ch, from, to)
-            .map(|b| (b.peak(), b.rms()))
-    }
+    settings: Settings,
+    ffmpeg: Option<Ffmpeg>,
+    show_settings: bool,
+    export_dialog: Option<ExportDialog>,
+    export_job: Option<ExportJob>,
 }
 
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         ctx.set_visuals(egui::Visuals::dark());
         let (tx, rx) = mpsc::channel();
+        let settings = Settings::load();
+        let ffmpeg = dj_io::find_ffmpeg(settings.ffmpeg_path.as_deref());
+        let editor = Editor::new();
         App {
-            editor: Editor::new(),
+            saved_revision: editor.revision(),
+            editor,
             waves: HashMap::new(),
             analysing: HashSet::new(),
             tx,
@@ -91,10 +125,28 @@ impl App {
             lane_param: [TrackParam::Volume; 2],
             drag: Drag::None,
             alert: None,
+            info: None,
+            player: Player::new(),
+            opener: Arc::new(audio::FileOpener),
+            play_start: 0.0,
+            play_cursor: 0.0,
+            sent_revision: 0,
             meter: Meter::default(),
             meter_clock: 0.0,
             meter_due: 0.0,
             bpm_text: None,
+            project_path: None,
+            pending: None,
+            quitting: false,
+            title: String::new(),
+            keep_bpm: HashSet::new(),
+            missing: HashSet::new(),
+            replacing: HashMap::new(),
+            settings,
+            ffmpeg,
+            show_settings: false,
+            export_dialog: None,
+            export_job: None,
         }
     }
 
@@ -140,16 +192,11 @@ impl App {
                 Ok(clip) => {
                     self.selected = Some(clip);
                     time += info.duration;
-                    self.analysing.insert(id);
-                    let (tx, ctx) = (self.tx.clone(), ctx.clone());
-                    std::thread::spawn(move || {
-                        let _ = tx.send((id, dj_io::analyse(&path)));
-                        ctx.request_repaint();
-                    });
+                    self.analyse(ctx, id, path);
                 }
                 Err(_) => {
                     self.alert = Some(format!(
-                        "There isn't room for “{name}” on Track {} at {}: it would overlap another clip.",
+                        "There isn't room for “{name}” on Channel {} at {}: it would overlap another clip.",
                         track + 1,
                         timeline::fmt_time(time)
                     ));
@@ -158,13 +205,34 @@ impl App {
         }
     }
 
+    /// Build the waveform and detect the tempo of a source on a background thread.
+    pub fn analyse(&mut self, ctx: &egui::Context, id: SourceId, path: PathBuf) {
+        self.analysing.insert(id);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send((id, dj_io::analyse(&path)));
+            ctx.request_repaint();
+        });
+    }
+
     fn poll_analysis(&mut self) {
         while let Ok((id, result)) = self.rx.try_recv() {
             self.analysing.remove(&id);
+            if !self.editor.sources().contains_key(&id) {
+                continue; // from a project that has since been closed
+            }
             match result {
                 Ok(a) => {
-                    self.editor.set_detected_bpm(id, a.bpm);
+                    let keep = self.keep_bpm.remove(&id);
+                    if !keep {
+                        self.editor.set_detected_bpm(id, a.bpm);
+                    }
+                    // The grid only lines up with the BPM it was measured with.
+                    if !keep || self.editor.source(id).and_then(|s| s.detected_bpm) == a.bpm {
+                        self.editor.set_downbeat(id, a.downbeat);
+                    }
                     self.waves.insert(id, Arc::new(a.waveform));
+                    self.finish_replacement(id);
                 }
                 Err(e) => {
                     let name = self
@@ -173,45 +241,124 @@ impl App {
                         .map(|s| s.name.clone())
                         .unwrap_or_default();
                     self.alert = Some(format!("Couldn't analyse “{name}”: {e}"));
+                    self.replacing.remove(&id);
                 }
             }
         }
     }
 
-    fn set_playing(&mut self, play: bool) {
-        if play && !self.playing {
-            self.meter.reset();
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::new(Snapshot {
+            project: self.editor.project().clone(),
+            sources: self.editor.sources().clone(),
+        })
+    }
+
+    /// Play from the cursor.
+    fn start_playback(&mut self) {
+        let was_playing = self.playing;
+        if !was_playing {
+            self.play_start = self.cursor;
         }
-        if !play {
-            self.meter.stop();
+        match self.player.play(self.snapshot(), self.opener.clone(), self.cursor) {
+            Ok(()) => {
+                if !was_playing {
+                    self.meter.reset();
+                }
+                self.playing = true;
+                self.play_cursor = self.cursor;
+                self.sent_revision = self.editor.revision();
+            }
+            Err(e) => {
+                self.playing = false;
+                self.alert = Some(e);
+            }
         }
-        self.playing = play;
+    }
+
+    /// Stop playing. With `rewind`, the cursor goes back to where playback started (Stop);
+    /// otherwise it stays where playback reached (Pause).
+    fn stop_playback(&mut self, rewind: bool) {
+        if !self.playing {
+            return;
+        }
+        self.player.stop();
+        self.playing = false;
+        self.meter.stop();
+        if rewind {
+            self.cursor = self.play_start;
+        }
     }
 
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.playing {
             return;
         }
+        let user_moved = self.cursor != self.play_cursor;
+        if user_moved && !matches!(self.drag, Drag::Cursor) {
+            // Clicking the timeline while playing plays from there (like Audacity's Quick-Play).
+            self.play_start = self.cursor;
+            self.start_playback();
+            if !self.playing {
+                return;
+            }
+        }
+        if self.editor.revision() != self.sent_revision {
+            self.player.update(self.snapshot());
+            self.sent_revision = self.editor.revision();
+        }
+        if !matches!(self.drag, Drag::Cursor)
+            && let Some(pos) = self.player.position()
+        {
+            self.cursor = pos;
+            self.play_cursor = pos;
+            self.view.follow(self.cursor);
+        }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
-        self.cursor += dt;
         self.meter_clock += dt;
         if self.meter_clock >= self.meter_due {
             self.meter_due = self.meter_clock + 1.0 / METER_HZ;
-            let levels = preview_levels(
-                &self.editor,
-                &Waves(&self.waves),
-                self.cursor - 1.0 / METER_HZ,
-                self.cursor,
-            );
-            self.meter.update(levels, self.meter_clock);
+            if let Some(tap) = self.player.take_levels() {
+                self.meter.update(tap.levels(), self.meter_clock);
+            }
         }
-        self.view.follow(self.cursor);
+        if self.cursor > self.project_end() + 0.25 {
+            self.stop_playback(true);
+        }
         ctx.request_repaint();
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        let (save, save_as, open, new, export, pause) = ctx.input_mut(|i| {
+            let cmd = egui::Modifiers::COMMAND;
+            (
+                i.consume_key(cmd, Key::S),
+                i.consume_key(cmd | egui::Modifiers::SHIFT, Key::S),
+                i.consume_key(cmd, Key::O),
+                i.consume_key(cmd, Key::N),
+                i.consume_key(cmd, Key::E),
+                i.consume_key(egui::Modifiers::NONE, Key::P),
+            )
+        });
+        if save_as {
+            self.save(true);
+        } else if save {
+            self.save(false);
+        }
+        if open {
+            self.request(ctx, Pending::Open);
+        }
+        if new {
+            self.request(ctx, Pending::New);
+        }
+        if export {
+            self.open_export();
+        }
+        if pause {
+            self.toggle_pause();
         }
         let (undo, redo, play, del, split, home, end, zin, zout) = ctx.input_mut(|i| {
             let cmd = egui::Modifiers::COMMAND;
@@ -234,7 +381,12 @@ impl App {
             self.editor.undo();
         }
         if play {
-            self.set_playing(!self.playing);
+            // Space: play / stop, like Audacity.
+            if self.playing {
+                self.stop_playback(true);
+            } else {
+                self.start_playback();
+            }
         }
         if del {
             self.delete_selected();
@@ -255,6 +407,14 @@ impl App {
         }
         if zout {
             self.view.zoom_by(0.5, self.cursor);
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        if self.playing {
+            self.stop_playback(false);
+        } else {
+            self.start_playback();
         }
     }
 
@@ -304,24 +464,60 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let big = |s: &str| RichText::new(s).size(18.0);
+            let ctx = ui.ctx().clone();
+            ui.menu_button(big("☰"), |ui| {
+                if ui.button("New").clicked() {
+                    self.request(&ctx, Pending::New);
+                }
+                if ui.button("Open…").clicked() {
+                    self.request(&ctx, Pending::Open);
+                }
+                if ui.button("Save").clicked() {
+                    self.save(false);
+                }
+                if ui.button("Save as…").clicked() {
+                    self.save(true);
+                }
+                ui.separator();
+                if ui.button("Export…").clicked() {
+                    self.open_export();
+                }
+                ui.separator();
+                if ui.button("Settings…").clicked() {
+                    self.show_settings = true;
+                }
+            })
+            .response
+            .on_hover_text("File: New ⌘N · Open ⌘O · Save ⌘S · Save as ⇧⌘S · Export ⌘E");
+            ui.separator();
             if ui
                 .button(big("⏮"))
                 .on_hover_text("Skip to start (Home)")
                 .clicked()
             {
+                if self.playing {
+                    self.stop_playback(false);
+                }
                 self.cursor = 0.0;
                 self.view.follow(0.0);
             }
-            let play_label = if self.playing { "⏸" } else { "▶" };
-            if ui
-                .button(big(play_label))
-                .on_hover_text("Play / pause (Space). Visual preview only: no audio yet.")
+            if self.playing {
+                if ui.button(big("⏸")).on_hover_text("Pause (P)").clicked() {
+                    self.stop_playback(false);
+                }
+            } else if ui
+                .button(big("▶"))
+                .on_hover_text("Play from the cursor (Space)")
                 .clicked()
             {
-                self.set_playing(!self.playing);
+                self.start_playback();
             }
-            if ui.button(big("⏹")).on_hover_text("Stop").clicked() {
-                self.set_playing(false);
+            if ui
+                .button(big("⏹"))
+                .on_hover_text("Stop and return to where playback started (Space)")
+                .clicked()
+            {
+                self.stop_playback(true);
             }
             ui.label(
                 RichText::new(timeline::fmt_time_long(self.cursor))
@@ -386,12 +582,12 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled(false, egui::Button::new("Export…"))
-                    .on_disabled_hover_text("Not built yet");
-                ui.add_enabled(false, egui::Button::new("Save"))
-                    .on_disabled_hover_text("Not built yet");
-                ui.separator();
-                level_meter(ui, &self.meter, 340.0);
+                if ui.button("Export…").on_hover_text("⌘E").clicked() {
+                    self.open_export();
+                }
+                if ui.button("Save").on_hover_text("⌘S").clicked() {
+                    self.save(false);
+                }
             });
         });
     }
@@ -419,7 +615,7 @@ impl App {
             ui.horizontal(|ui| {
                 for t in 0..2 {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("Track {}", t + 1)).strong());
+                        ui.label(RichText::new(format!("Channel {}", t + 1)).strong());
                         for &b in bands.iter().rev() {
                             self.lane_knob(ui, LaneRef::Track(t, TrackParam::Eq(b)), b.label());
                         }
@@ -433,6 +629,10 @@ impl App {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Master").strong());
                     self.lane_knob(ui, LaneRef::MasterVolume, "Volume");
+                    ui.add_space(4.0);
+                    // Fills the space beside the tracks' EQ knobs.
+                    let knob_h = widgets::KNOB_H + ui.spacing().item_spacing.y;
+                    level_meter(ui, &self.meter, bands.len() as f32 * knob_h - 4.0);
                 });
             });
 
@@ -487,6 +687,15 @@ impl App {
 
         ui.label(RichText::new(&src.name).strong());
         ui.label(RichText::new(src.path.display().to_string()).weak().small());
+        if self.missing.contains(&src.id) {
+            ui.label(
+                RichText::new("Source file missing: this clip plays as silence.")
+                    .color(ui.visuals().error_fg_color),
+            );
+            ui.horizontal(|ui| self.missing_controls(ui, src.id, Some(id), false));
+        } else if self.replacing.values().any(|(old, _)| *old == src.id) {
+            ui.label(RichText::new("Checking the replacement file…").weak());
+        }
         egui::Grid::new("clip_info")
             .num_columns(2)
             .spacing([12.0, 4.0])
@@ -514,7 +723,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(RichText::new("Tempo").strong());
         if self.bpm_text.as_ref().is_none_or(|(c, ..)| *c != id) {
-            let fmt = |b: Option<f64>| b.map(|b| format!("{b:.1}")).unwrap_or_default();
+            let fmt = |b: Option<f64>| b.map(fmt_bpm).unwrap_or_default();
             self.bpm_text = Some((id, fmt(clip.bpm_override), fmt(clip.target_bpm)));
         }
         let mut commit: Option<(bool, Option<f64>)> = None;
@@ -526,7 +735,7 @@ impl App {
                 let (_, override_text, target_text) = self.bpm_text.as_mut().unwrap();
                 ui.label("Detected");
                 ui.label(match src.detected_bpm {
-                    Some(b) => format!("{b:.1} BPM"),
+                    Some(b) => format!("{} BPM", fmt_bpm(b)),
                     None if self.analysing.contains(&src.id) => "analysing…".into(),
                     None => "unknown".into(),
                 });
@@ -631,6 +840,35 @@ impl App {
         });
     }
 
+    fn info_modal(&mut self, ctx: &egui::Context) {
+        let Some(msg) = self.info.clone() else {
+            return;
+        };
+        let resp = egui::Modal::new(egui::Id::unique("info")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Done");
+            ui.add_space(4.0);
+            ui.label(msg);
+            ui.add_space(8.0);
+            ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter))
+        });
+        if resp.inner || resp.should_close() {
+            self.info = None;
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let title = format!(
+            "{}{} — DJ Mix",
+            self.project_name(),
+            if self.is_dirty() { " •" } else { "" }
+        );
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
     fn alert_modal(&mut self, ctx: &egui::Context) {
         let Some(msg) = self.alert.clone() else {
             return;
@@ -653,9 +891,23 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_analysis();
-        if self.alert.is_none() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            if self.is_dirty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending = Some(Pending::Quit);
+            } else {
+                self.player.stop();
+            }
+        }
+        let modal_open = self.alert.is_some()
+            || self.info.is_some()
+            || self.pending.is_some()
+            || self.export_dialog.is_some()
+            || self.export_job.is_some();
+        if !modal_open {
             self.shortcuts(&ctx);
         }
+        self.update_title(&ctx);
         self.advance_playback(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {
@@ -674,7 +926,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(
                     "Drag files onto a track · drag a clip's top bar to move it · drag its edges to trim · S split · \
-                     click a lane to add automation, right-click a point to delete · ⌘/Ctrl+scroll to zoom",
+                     click a lane to add automation, right-click a point to delete · ⌘/Ctrl+scroll to zoom · Space play/stop · P pause",
                 ).weak().small());
             });
         });
@@ -682,8 +934,18 @@ impl eframe::App for App {
             self.timeline(ui);
         });
 
+        self.settings_window(&ctx);
+        self.export_window(&ctx);
+        self.unsaved_modal(&ctx);
+        self.info_modal(&ctx);
         self.alert_modal(&ctx);
     }
+}
+
+/// A BPM with up to 3 decimals, without trailing zeros (e.g. "150", "159.979").
+pub(crate) fn fmt_bpm(b: f64) -> String {
+    let s = format!("{b:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 pub(crate) fn fmt_lane_value(range: &LaneRange, v: f64) -> String {

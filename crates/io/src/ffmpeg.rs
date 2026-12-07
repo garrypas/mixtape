@@ -1,0 +1,84 @@
+//! Finding FFmpeg (optional) and the MP3/AAC encoders it offers.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ffmpeg {
+    pub path: PathBuf,
+    pub version: String,
+    pub mp3_encoder: Option<String>,
+    pub aac_encoder: Option<String>,
+}
+
+/// How to get FFmpeg, shown when it's missing.
+pub const INSTALL_HELP: &str = if cfg!(target_os = "macos") {
+    "MP3 and M4A export need FFmpeg. Install it with Homebrew (brew install ffmpeg), or download it from ffmpeg.org, then restart the app or set its location in Settings."
+} else {
+    "MP3 and M4A export need FFmpeg. Install it with winget (winget install ffmpeg) or download it from ffmpeg.org, then restart the app or set its location in Settings."
+};
+
+fn exe_name() -> &'static str {
+    if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    }
+}
+
+/// Use `configured` if set, else look on the PATH (and the usual install folders, which
+/// apps started from the Finder don't have on their PATH).
+pub fn find_ffmpeg(configured: Option<&Path>) -> Option<Ffmpeg> {
+    if let Some(p) = configured {
+        return check(p);
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+    }
+    dirs.iter()
+        .map(|d| d.join(exe_name()))
+        .filter(|p| p.is_file())
+        .find_map(|p| check(&p))
+}
+
+fn run(path: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(path);
+    cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn check(path: &Path) -> Option<Ffmpeg> {
+    let version = run(path, &["-hide_banner", "-version"])?;
+    let version = version.lines().next().unwrap_or("ffmpeg").to_string();
+    let encoders = run(path, &["-hide_banner", "-encoders"]).unwrap_or_default();
+    let has = |name: &str| {
+        encoders
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name))
+    };
+    let mp3_encoder = ["libmp3lame", "libshine"]
+        .into_iter()
+        .find(|e| has(e))
+        .map(String::from);
+    let aac_encoder = ["libfdk_aac", "aac_at", "aac"]
+        .into_iter()
+        .find(|e| has(e))
+        .map(String::from);
+    Some(Ffmpeg {
+        path: path.to_path_buf(),
+        version,
+        mp3_encoder,
+        aac_encoder,
+    })
+}

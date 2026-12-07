@@ -1,15 +1,17 @@
 //! Automation lanes: a value over time, linearly interpolated between points.
 
+use serde::{Deserialize, Serialize};
+
 /// One automation point. `time` is timeline seconds; `value` is in the lane's unit
 /// (dB for volume and EQ, -1..=1 for the crossfader).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AutoPoint {
     pub time: f64,
     pub value: f64,
 }
 
 /// The value range of a lane and where it rests when it has no points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneRange {
     pub min: f64,
     pub max: f64,
@@ -61,7 +63,7 @@ impl LaneRange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lane {
     pub range: LaneRange,
     /// Sorted by time. Times are unique.

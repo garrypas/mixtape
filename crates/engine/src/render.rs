@@ -1,0 +1,311 @@
+//! Renders the mix: the same code drives real-time playback and offline export.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use dj_core::mixer::db_to_gain;
+use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Project, Source, SourceId, TrackParam};
+
+use crate::dsp::eq::TrackEq;
+use crate::dsp::resample::Resampler;
+use crate::dsp::stretch::Stretch;
+use crate::source::{Feed, Reader, SourceOpener};
+
+/// What to render: a copy of the project and its sources at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub project: Project,
+    pub sources: BTreeMap<SourceId, Source>,
+}
+
+impl Snapshot {
+    /// End of the last clip, in seconds.
+    pub fn end(&self) -> f64 {
+        self.project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| Some(c.timeline_end(self.sources.get(&c.source)?)))
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Frames per automation step: gains ramp across a block; EQ updates once per block.
+const BLOCK: usize = 128;
+
+/// Plays one clip: source → (time-stretch) → resample to the output rate.
+struct Voice {
+    clip: Clip,
+    source: Source,
+    /// Output frame the voice will produce next.
+    next: u64,
+    feed: Box<dyn Feed>,
+    rs: Resampler,
+}
+
+impl Voice {
+    fn new(clip: &Clip, source: &Source, opener: &dyn SourceOpener, rate: u32, at: u64) -> Voice {
+        let sr = source.sample_rate as f64;
+        let speed = clip.speed(source);
+        let t = at as f64 / rate as f64;
+        let s_frame = clip.source_time_at(source, t) * sr;
+        let file = opener.open(source);
+        let (feed, rs): (Box<dyn Feed>, Resampler) =
+            if clip.preserve_key && (speed - 1.0).abs() > 1e-9 {
+                let rs = Resampler::new(sr / rate as f64, clip.oversampling, 0.0);
+                let s0 = s_frame - rs.history() as f64 * speed;
+                (Box::new(Stretch::new(file, source.sample_rate, s0, speed)), rs)
+            } else {
+                let step = speed * sr / rate as f64;
+                let (base, frac) = if step == 1.0 {
+                    (s_frame.round(), 0.0)
+                } else {
+                    (s_frame.floor(), s_frame - s_frame.floor())
+                };
+                let rs = Resampler::new(step, clip.oversampling, frac);
+                let start = base as i64 - rs.history() as i64;
+                (Box::new(Reader::new(file, start)), rs)
+            };
+        Voice {
+            clip: clip.clone(),
+            source: source.clone(),
+            next: at,
+            feed,
+            rs,
+        }
+    }
+
+    fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.rs.process(self.feed.as_mut(), l, r);
+        self.next += l.len() as u64;
+    }
+}
+
+pub struct Renderer {
+    snap: Arc<Snapshot>,
+    opener: Arc<dyn SourceOpener>,
+    rate: u32,
+    /// Next output frame, counted from timeline zero.
+    pos: u64,
+    voices: HashMap<ClipId, Voice>,
+    eq: [TrackEq; 2],
+    bufs: [[Vec<f32>; 2]; 2],
+}
+
+impl Renderer {
+    pub fn new(snap: Arc<Snapshot>, opener: Arc<dyn SourceOpener>, rate: u32) -> Self {
+        Renderer {
+            snap,
+            opener,
+            rate,
+            pos: 0,
+            voices: HashMap::new(),
+            eq: Default::default(),
+            bufs: std::array::from_fn(|_| [vec![0.0; BLOCK], vec![0.0; BLOCK]]),
+        }
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Timeline position of the next frame, in seconds.
+    pub fn position(&self) -> f64 {
+        self.pos as f64 / self.rate as f64
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        self.pos = (t.max(0.0) * self.rate as f64).round() as u64;
+        self.voices.clear();
+        for e in &mut self.eq {
+            e.reset();
+        }
+    }
+
+    /// Switch to an edited project. Clips that didn't change keep playing seamlessly.
+    pub fn set_snapshot(&mut self, snap: Arc<Snapshot>) {
+        self.snap = snap;
+    }
+
+    /// Render interleaved stereo frames into `out` and advance.
+    pub fn render(&mut self, out: &mut [f32]) {
+        let mut used = HashSet::new();
+        for chunk in out.chunks_mut(BLOCK * 2) {
+            self.render_block(chunk, &mut used);
+        }
+        self.voices.retain(|id, _| used.contains(id));
+    }
+
+    fn render_block(&mut self, out: &mut [f32], used: &mut HashSet<ClipId>) {
+        let n = out.len() / 2;
+        let rate = self.rate as f64;
+        let (f0, f1) = (self.pos, self.pos + n as u64);
+        let (t0, t1) = (f0 as f64 / rate, f1 as f64 / rate);
+        let tm = (t0 + t1) / 2.0;
+        let snap = self.snap.clone();
+        let p = &snap.project;
+        let silence = LaneRange::VOLUME.min;
+
+        let gains_at = |t: f64| {
+            let (x1, x2) = p.crossfader_curve.gains(p.crossfader.value_at(t));
+            let m = db_to_gain(p.master_volume.value_at(t), silence);
+            let v = |ti| db_to_gain(p.lane(LaneRef::Track(ti, TrackParam::Volume)).value_at(t), silence);
+            [(x1 * v(0) * m) as f32, (x2 * v(1) * m) as f32]
+        };
+        let (g0, g1) = (gains_at(t0), gains_at(t1));
+
+        for (ti, track) in p.tracks.iter().enumerate() {
+            let [l, r] = &mut self.bufs[ti];
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
+            for clip in &track.clips {
+                let Some(src) = snap.sources.get(&clip.source) else { continue };
+                let cs = (clip.timeline_start * rate).round() as u64;
+                let ce = (clip.timeline_end(src) * rate).round() as u64;
+                let (a, b) = (cs.max(f0), ce.min(f1));
+                if a >= b {
+                    continue;
+                }
+                let stale = self
+                    .voices
+                    .get(&clip.id)
+                    .is_none_or(|v| v.next != a || v.clip != *clip || v.source != *src);
+                if stale {
+                    let v = Voice::new(clip, src, self.opener.as_ref(), self.rate, a);
+                    self.voices.insert(clip.id, v);
+                }
+                let v = self.voices.get_mut(&clip.id).unwrap();
+                let (i0, i1) = ((a - f0) as usize, (b - f0) as usize);
+                v.render(&mut l[i0..i1], &mut r[i0..i1]);
+                used.insert(clip.id);
+            }
+            let eq_gains = EqBand::ALL.map(|b| p.lane(LaneRef::Track(ti, TrackParam::Eq(b))).value_at(tm));
+            self.eq[ti].process(p.eq_mode, eq_gains, rate, &mut l[..n], &mut r[..n]);
+        }
+
+        let [a, b] = &self.bufs;
+        for i in 0..n {
+            let f = i as f32 / n as f32;
+            let ga = g0[0] + (g1[0] - g0[0]) * f;
+            let gb = g0[1] + (g1[1] - g0[1]) * f;
+            out[2 * i] = a[0][i] * ga + b[0][i] * gb;
+            out[2 * i + 1] = a[1][i] * ga + b[1][i] * gb;
+        }
+        self.pos = f1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AudioSource;
+    use dj_core::Editor;
+
+    /// Every source is a constant 0.5 (left) / -0.25 (right) signal, 10 s at 44.1 kHz.
+    struct Dc;
+    struct DcSource(u64);
+
+    impl AudioSource for DcSource {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn seek(&mut self, f: u64) -> bool {
+            self.0 = f;
+            true
+        }
+        fn read(&mut self, buf: &mut [f32]) -> usize {
+            let left = (441_000u64.saturating_sub(self.0) as usize).min(buf.len() / 2);
+            for f in buf[..left * 2].as_chunks_mut::<2>().0 {
+                f[0] = 0.5;
+                f[1] = -0.25;
+            }
+            self.0 += left as u64;
+            left
+        }
+    }
+
+    impl SourceOpener for Dc {
+        fn open(&self, _: &Source) -> Option<Box<dyn AudioSource>> {
+            Some(Box::new(DcSource(0)))
+        }
+    }
+
+    fn render(e: &Editor, rate: u32, from: f64, frames: usize) -> Vec<f32> {
+        let snap = Arc::new(Snapshot {
+            project: e.project().clone(),
+            sources: e.sources().clone(),
+        });
+        let mut r = Renderer::new(snap, Arc::new(Dc), rate);
+        r.seek(from);
+        let mut out = vec![0.0; frames * 2];
+        r.render(&mut out);
+        out
+    }
+
+    #[test]
+    fn plays_clip_where_it_is_with_crossfader() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 1.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0); // track 1 only
+        let out = render(&e, 44100, 0.0, 44100 * 2);
+        assert_eq!(out[2 * 44000], 0.0); // before the clip
+        assert_eq!(out[2 * 44200], 0.5); // bit-exact at the same rate
+        assert_eq!(out[2 * 44200 + 1], -0.25);
+        // The clip ends at 11 s.
+        let out = render(&e, 44100, 10.9, 44100 / 5);
+        assert_eq!(out[2 * 100], 0.5);
+        assert_eq!(out[2 * (44100 / 5 - 10)], 0.0);
+    }
+
+    #[test]
+    fn tempo_change_and_rate_conversion_keep_level() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.set_detected_bpm(s, Some(120.0));
+        let c = e.add_clip(1, s, 0.0).unwrap();
+        e.set_target_bpm(c, Some(126.0)).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, 1.0);
+        for preserve in [false, true] {
+            e.set_preserve_key(c, preserve).unwrap();
+            let out = render(&e, 48000, 2.0, 4800);
+            let v = out[2 * 2400];
+            assert!((v - 0.5).abs() < 0.01, "preserve {preserve}: {v}");
+        }
+    }
+
+    #[test]
+    fn volume_automation_applies() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        e.set_lane_point(LaneRef::Track(0, TrackParam::Volume), 0.0, -6.0);
+        e.set_lane_point(LaneRef::MasterVolume, 0.0, LaneRange::VOLUME.min);
+        let out = render(&e, 44100, 1.0, 100);
+        assert_eq!(out[10], 0.0); // master at −∞
+    }
+
+    /// `cargo test -p dj-engine --release -- --ignored --nocapture render_speed`
+    #[test]
+    #[ignore]
+    fn render_speed() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.set_detected_bpm(s, Some(120.0));
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        let b = e.add_clip(1, s, 0.0).unwrap();
+        for c in [a, b] {
+            e.set_target_bpm(c, Some(126.0)).unwrap();
+            e.set_oversampling(c, dj_core::Oversampling::X4).unwrap();
+        }
+        e.set_preserve_key(b, true).unwrap();
+        e.set_lane_point(LaneRef::Track(0, TrackParam::Eq(EqBand::Low)), 0.0, -10.0);
+        e.set_lane_point(LaneRef::Track(1, TrackParam::Eq(EqBand::High)), 0.0, 5.0);
+        let start = std::time::Instant::now();
+        let secs = 9;
+        render(&e, 48000, 0.0, 48000 * secs);
+        let took = start.elapsed().as_secs_f64();
+        eprintln!("{secs} s of audio in {took:.3} s: {:.0}x real time", secs as f64 / took);
+    }
+}

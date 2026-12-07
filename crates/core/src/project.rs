@@ -2,17 +2,19 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::automation::{Lane, LaneRange};
 use crate::mixer::{CrossfaderCurve, EqBand, EqMode};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ClipId(pub u64);
 
 /// A source audio file. Read-only: the app never modifies the file itself.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub id: SourceId,
     pub path: PathBuf,
@@ -23,9 +25,13 @@ pub struct Source {
     pub channels: u16,
     /// Measured on import. `None` until analysis finishes (or if it failed).
     pub detected_bpm: Option<f64>,
+    /// Time in the file (seconds) of the first beat that starts a bar, measured with the BPM.
+    /// Approximate; used to draw the beat grid.
+    #[serde(default)]
+    pub downbeat: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Oversampling {
     #[default]
     X1,
@@ -47,7 +53,7 @@ impl Oversampling {
 
 /// Play `source` from `source_start` to `source_end` (seconds within the file),
 /// starting at `timeline_start` on the timeline.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: ClipId,
     pub source: SourceId,
@@ -95,7 +101,7 @@ impl Clip {
 }
 
 /// Which per-track parameter a lane controls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackParam {
     Volume,
     Eq(EqBand),
@@ -111,14 +117,14 @@ impl TrackParam {
 }
 
 /// Addresses any automation lane in the project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LaneRef {
     Track(usize, TrackParam),
     Crossfader,
     MasterVolume,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     /// Sorted by `timeline_start`; never overlapping.
     pub clips: Vec<Clip>,
@@ -139,7 +145,7 @@ impl Default for Track {
 
 /// Everything that undo/redo covers. Sources live outside this (see [`crate::Editor`])
 /// because analysis results are not user edits.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub tracks: [Track; 2],
     pub crossfader: Lane,

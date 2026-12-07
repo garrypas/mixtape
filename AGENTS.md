@@ -22,10 +22,22 @@ Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `e
 - Run the app: `cargo run -p dj-ui --release`
 - Run tests: `cargo test --workspace`
 - Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
+- Tests that need an audio device, and a render benchmark, are ignored by default: `cargo test -p dj-engine --release -- --ignored --nocapture`
 
 ### Current status
 
 See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature work.
+
+### How the layers fit together
+
+- `engine` doesn't decode files: it reads them through its `SourceOpener`/`AudioSource` traits, and `ui` plugs in `io`'s `StreamDecoder`. This keeps `engine` and `io` independent.
+- `engine::Renderer` renders a `Snapshot` (a copy of the project and sources). Playback (`Player`) and export use the same renderer, so an export sounds exactly like playback.
+- `Player` runs the renderer on a render thread that fills a ring buffer. The audio callback only drains it and measures the meter; it never locks or allocates.
+- Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
+- Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then volume and crossfader gain. Then master volume.
+- Project files are JSON (`.djmix`), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
+- Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
 ## Non-destructive editing
 
@@ -146,6 +158,7 @@ Store reusable domain knowledge (e.g. EQ band frequencies for the Allen & Heath 
 Current skills:
 
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
+- `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, with sources and confidence.
 
 ## Open questions
 

@@ -1,0 +1,38 @@
+//! App preferences, stored as JSON in the user's config folder.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::export::ExportSettings;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// FFmpeg to use instead of searching the PATH.
+    pub ffmpeg_path: Option<PathBuf>,
+    pub export: ExportSettings,
+}
+
+fn settings_path() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("DJ Mix").join("settings.json"))
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        settings_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(p) = settings_path() else { return };
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+}

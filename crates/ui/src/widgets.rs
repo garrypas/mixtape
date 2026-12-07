@@ -16,10 +16,18 @@ pub fn fmt_db(range: &LaneRange, v: f64) -> String {
     }
 }
 
+/// Knob size: label on top, then the dial (with its value arc and notch), then the value.
+pub const KNOB_W: f32 = 56.0;
+pub const KNOB_H: f32 = 78.0;
+const LABEL_H: f32 = 13.0;
+const KNOB_R: f32 = 17.0;
+/// Room the value arc and centre notch need around the dial.
+const ARC_MARGIN: f32 = 9.0;
+
 /// A rotary knob. Drag up/down to change; double-click to return to 0.
 /// Snaps to 0 dB near the centre notch. Returns the response and a new value if changed.
 pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Response, Option<f64>) {
-    let size = Vec2::new(52.0, 66.0);
+    let size = Vec2::new(KNOB_W, KNOB_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let span = range.max - range.min;
     let mut new = None;
@@ -48,8 +56,8 @@ pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Respons
     let shown = new.unwrap_or(value);
 
     let painter = ui.painter_at(rect);
-    let centre = Pos2::new(rect.center().x, rect.top() + 24.0);
-    let r = 17.0;
+    let r = KNOB_R;
+    let centre = Pos2::new(rect.center().x, rect.top() + LABEL_H + ARC_MARGIN + r);
     let visuals = ui.style().interact(&resp);
     painter.circle_filled(centre, r, Color32::from_gray(45));
     painter.circle_stroke(centre, r, visuals.fg_stroke);
@@ -86,7 +94,7 @@ pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Respons
     );
 
     painter.text(
-        Pos2::new(rect.center().x, rect.top() + 2.0),
+        Pos2::new(rect.center().x, rect.top()),
         Align2::CENTER_TOP,
         label,
         FontId::proportional(10.0),
@@ -185,20 +193,24 @@ fn amp_to_db(a: f32) -> f64 {
     }
 }
 
-/// Stereo horizontal level meter, styled after Audacity's playback meter.
-pub fn level_meter(ui: &mut Ui, meter: &Meter, width: f32) {
-    let bar_h = 9.0;
-    let scale_h = 12.0;
-    let clip_w = 10.0;
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(width, bar_h * 2.0 + 3.0 + scale_h),
-        Sense::hover(),
-    );
+/// Stereo vertical level meter, styled after Audacity's playback meter: dB scale, peak bar
+/// with RMS inside it, peak-hold marker and clip indicators on top.
+pub fn level_meter(ui: &mut Ui, meter: &Meter, height: f32) {
+    let bar_w = 9.0;
+    let gap = 3.0;
+    let scale_w = 22.0;
+    let clip_h = 8.0;
+    let label_h = 11.0;
+    let width = scale_w + 2.0 * bar_w + gap;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    resp.on_hover_text("Output level: peak (bar), RMS (lighter), recent peak (line), clipping (top)");
     let painter = ui.painter_at(rect);
-    let bars_w = width - clip_w - 18.0;
-    let x0 = rect.left() + 14.0;
-    let x_of =
-        |db: f64| x0 + (((db - METER_MIN_DB) / -METER_MIN_DB).clamp(0.0, 1.0) as f32) * bars_w;
+    let x0 = rect.left() + scale_w;
+    let top = rect.top() + clip_h + 3.0;
+    let bottom = rect.bottom() - label_h;
+    let y_of = |db: f64| {
+        bottom - (((db - METER_MIN_DB) / -METER_MIN_DB).clamp(0.0, 1.0) as f32) * (bottom - top)
+    };
 
     // Colour by level: green, yellow towards −6 dB, red approaching 0 dB.
     let colour = |db: f64, light: bool| {
@@ -218,16 +230,16 @@ pub fn level_meter(ui: &mut Ui, meter: &Meter, width: f32) {
     let segments = [(METER_MIN_DB, -12.0), (-12.0, -3.0), (-3.0, 0.0)];
 
     for (i, (label, ch)) in ["L", "R"].iter().zip(&meter.channels).enumerate() {
-        let y = rect.top() + i as f32 * (bar_h + 3.0);
-        let bar = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x0 + bars_w, y + bar_h));
+        let x = x0 + i as f32 * (bar_w + gap);
+        let bar = Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + bar_w, bottom));
+        painter.rect_filled(bar, 1.0, Color32::from_gray(30));
         painter.text(
-            Pos2::new(rect.left() + 2.0, bar.center().y),
-            Align2::LEFT_CENTER,
+            Pos2::new(bar.center().x, bottom + 1.0),
+            Align2::CENTER_TOP,
             *label,
             FontId::monospace(9.0),
             Color32::GRAY,
         );
-        painter.rect_filled(bar, 1.0, Color32::from_gray(30));
 
         // Peak bar (darker), then RMS within it (lighter).
         for (level, light) in [(ch.peak, false), (ch.rms, true)] {
@@ -237,22 +249,22 @@ pub fn level_meter(ui: &mut Ui, meter: &Meter, width: f32) {
                     break;
                 }
                 let r = Rect::from_min_max(
-                    Pos2::new(x_of(lo), y),
-                    Pos2::new(x_of(db.min(hi)), y + bar_h),
+                    Pos2::new(x, y_of(db.min(hi))),
+                    Pos2::new(x + bar_w, y_of(lo)),
                 );
                 painter.rect_filled(r, 0.0, colour(lo, light));
             }
         }
         // Peak-hold marker.
         if ch.hold > 0.0 {
-            let x = x_of(amp_to_db(ch.hold));
+            let y = y_of(amp_to_db(ch.hold));
             painter.line_segment(
-                [Pos2::new(x, y), Pos2::new(x, y + bar_h)],
+                [Pos2::new(x, y), Pos2::new(x + bar_w, y)],
                 Stroke::new(2.0, colour(amp_to_db(ch.hold), true)),
             );
         }
         // Clipping indicator.
-        let clip = Rect::from_min_size(Pos2::new(x0 + bars_w + 3.0, y), Vec2::new(clip_w, bar_h));
+        let clip = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(bar_w, clip_h));
         painter.rect_filled(
             clip,
             1.0,
@@ -265,16 +277,15 @@ pub fn level_meter(ui: &mut Ui, meter: &Meter, width: f32) {
     }
 
     // dB scale.
-    let y = rect.top() + 2.0 * (bar_h + 3.0);
-    for db in [-60.0, -48.0, -36.0, -24.0, -12.0, -6.0, 0.0] {
-        let x = x_of(db);
+    for db in [-60.0, -48.0, -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0] {
+        let y = y_of(db);
         painter.line_segment(
-            [Pos2::new(x, y - 2.0), Pos2::new(x, y + 1.0)],
+            [Pos2::new(x0 - 3.0, y), Pos2::new(x0 - 1.0, y)],
             Stroke::new(1.0, Color32::GRAY),
         );
         painter.text(
-            Pos2::new(x, y + 1.0),
-            Align2::CENTER_TOP,
+            Pos2::new(x0 - 4.0, y),
+            Align2::RIGHT_CENTER,
             format!("{db:.0}"),
             FontId::monospace(8.0),
             Color32::GRAY,
