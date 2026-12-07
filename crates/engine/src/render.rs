@@ -7,6 +7,7 @@ use dj_core::mixer::db_to_gain;
 use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Project, Source, SourceId, TrackParam};
 
 use crate::dsp::eq::TrackEq;
+use crate::dsp::filter::TrackFilter;
 use crate::dsp::resample::Resampler;
 use crate::dsp::stretch::Stretch;
 use crate::source::{Feed, Reader, SourceOpener};
@@ -54,7 +55,10 @@ impl Voice {
             if clip.preserve_key && (speed - 1.0).abs() > 1e-9 {
                 let rs = Resampler::new(sr / rate as f64, clip.oversampling, 0.0);
                 let s0 = s_frame - rs.history() as f64 * speed;
-                (Box::new(Stretch::new(file, source.sample_rate, s0, speed)), rs)
+                (
+                    Box::new(Stretch::new(file, source.sample_rate, s0, speed)),
+                    rs,
+                )
             } else {
                 let step = speed * sr / rate as f64;
                 let (base, frac) = if step == 1.0 {
@@ -89,6 +93,7 @@ pub struct Renderer {
     pos: u64,
     voices: HashMap<ClipId, Voice>,
     eq: [TrackEq; 2],
+    filter: [TrackFilter; 2],
     bufs: [[Vec<f32>; 2]; 2],
 }
 
@@ -101,6 +106,7 @@ impl Renderer {
             pos: 0,
             voices: HashMap::new(),
             eq: Default::default(),
+            filter: Default::default(),
             bufs: std::array::from_fn(|_| [vec![0.0; BLOCK], vec![0.0; BLOCK]]),
         }
     }
@@ -119,6 +125,9 @@ impl Renderer {
         self.voices.clear();
         for e in &mut self.eq {
             e.reset();
+        }
+        for f in &mut self.filter {
+            f.reset();
         }
     }
 
@@ -149,7 +158,12 @@ impl Renderer {
         let gains_at = |t: f64| {
             let (x1, x2) = p.crossfader_curve.gains(p.crossfader.value_at(t));
             let m = db_to_gain(p.master_volume.value_at(t), silence);
-            let v = |ti| db_to_gain(p.lane(LaneRef::Track(ti, TrackParam::Volume)).value_at(t), silence);
+            let v = |ti| {
+                db_to_gain(
+                    p.lane(LaneRef::Track(ti, TrackParam::Volume)).value_at(t),
+                    silence,
+                )
+            };
             [(x1 * v(0) * m) as f32, (x2 * v(1) * m) as f32]
         };
         let (g0, g1) = (gains_at(t0), gains_at(t1));
@@ -159,7 +173,9 @@ impl Renderer {
             l[..n].fill(0.0);
             r[..n].fill(0.0);
             for clip in &track.clips {
-                let Some(src) = snap.sources.get(&clip.source) else { continue };
+                let Some(src) = snap.sources.get(&clip.source) else {
+                    continue;
+                };
                 let cs = (clip.timeline_start * rate).round() as u64;
                 let ce = (clip.timeline_end(src) * rate).round() as u64;
                 let (a, b) = (cs.max(f0), ce.min(f1));
@@ -179,8 +195,11 @@ impl Renderer {
                 v.render(&mut l[i0..i1], &mut r[i0..i1]);
                 used.insert(clip.id);
             }
-            let eq_gains = EqBand::ALL.map(|b| p.lane(LaneRef::Track(ti, TrackParam::Eq(b))).value_at(tm));
+            let eq_gains =
+                EqBand::ALL.map(|b| p.lane(LaneRef::Track(ti, TrackParam::Eq(b))).value_at(tm));
             self.eq[ti].process(p.eq_mode, eq_gains, rate, &mut l[..n], &mut r[..n]);
+            let knob = |t| p.lane(LaneRef::Track(ti, TrackParam::Filter)).value_at(t);
+            self.filter[ti].process(knob(t0), knob(t1), rate, &mut l[..n], &mut r[..n]);
         }
 
         let [a, b] = &self.bufs;
@@ -306,6 +325,9 @@ mod tests {
         let secs = 9;
         render(&e, 48000, 0.0, 48000 * secs);
         let took = start.elapsed().as_secs_f64();
-        eprintln!("{secs} s of audio in {took:.3} s: {:.0}x real time", secs as f64 / took);
+        eprintln!(
+            "{secs} s of audio in {took:.3} s: {:.0}x real time",
+            secs as f64 / took
+        );
     }
 }

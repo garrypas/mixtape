@@ -105,6 +105,8 @@ impl Clip {
 pub enum TrackParam {
     Volume,
     Eq(EqBand),
+    /// The channel's low/high-pass filter knob.
+    Filter,
 }
 
 impl TrackParam {
@@ -112,6 +114,7 @@ impl TrackParam {
         match self {
             TrackParam::Volume => "Volume",
             TrackParam::Eq(b) => b.label(),
+            TrackParam::Filter => "Filter",
         }
     }
 }
@@ -131,6 +134,13 @@ pub struct Track {
     pub volume: Lane,
     /// Indexed by [`EqBand::index`].
     pub eq: [Lane; 4],
+    /// Low/high-pass filter knob. Missing in projects saved before it existed.
+    #[serde(default = "filter_lane")]
+    pub filter: Lane,
+}
+
+fn filter_lane() -> Lane {
+    Lane::new(LaneRange::FILTER)
 }
 
 impl Default for Track {
@@ -139,6 +149,7 @@ impl Default for Track {
             clips: Vec::new(),
             volume: Lane::new(LaneRange::VOLUME),
             eq: std::array::from_fn(|_| Lane::new(LaneRange::EQ)),
+            filter: filter_lane(),
         }
     }
 }
@@ -171,6 +182,7 @@ impl Project {
         match r {
             LaneRef::Track(t, TrackParam::Volume) => &self.tracks[t].volume,
             LaneRef::Track(t, TrackParam::Eq(b)) => &self.tracks[t].eq[b.index()],
+            LaneRef::Track(t, TrackParam::Filter) => &self.tracks[t].filter,
             LaneRef::Crossfader => &self.crossfader,
             LaneRef::MasterVolume => &self.master_volume,
         }
@@ -180,6 +192,7 @@ impl Project {
         match r {
             LaneRef::Track(t, TrackParam::Volume) => &mut self.tracks[t].volume,
             LaneRef::Track(t, TrackParam::Eq(b)) => &mut self.tracks[t].eq[b.index()],
+            LaneRef::Track(t, TrackParam::Filter) => &mut self.tracks[t].filter,
             LaneRef::Crossfader => &mut self.crossfader,
             LaneRef::MasterVolume => &mut self.master_volume,
         }

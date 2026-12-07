@@ -39,3 +39,20 @@ Sources: Pioneer DJ product pages and retailer spec listings (B&H). Pioneer says
 - Filters: RBJ "Audio EQ Cookbook" biquads. Shelves use slope S = 1. Peaking bands use Q = 0.9 (4-band) and Q = 0.7 (3-band).
 - At exactly 0 dB a band is bypassed, so an untouched EQ is bit-transparent.
 - Switching 4-band → 3-band keeps the low-mid automation but ignores it. The Low, Mid and Treble lanes are reused with the 3-band frequencies.
+
+## Filter knob: Pioneer DJM Sound Colour FX "Filter"
+
+Behaviour (Pioneer manuals, DJM-750MK2 / DJM-900NXS2): one knob per channel. Centre is off; turning left lowers a low-pass cutoff, turning right raises a high-pass cutoff. A separate PARAMETER knob sets resonance (not modelled).
+
+Pioneer publishes no slope or cutoff range. What the app uses:
+
+| Setting | Value | Confidence |
+|---|---|---|
+| Slope | 12 dB/octave (2-pole, resonant) | Low: unpublished. The common understanding is that it's a resonant 2-pole filter |
+| Resonance | Q = 1.2 (about +1.6 dB at the cutoff) | Low: a Pioneer forum reply says the filter raises some frequencies "by a couple of dB" at default settings |
+| Low-pass sweep | 20 kHz (just left of centre) → 40 Hz (fully left), exponential | Estimate |
+| High-pass sweep | 20 Hz (just right of centre) → 10 kHz (fully right), exponential | Estimate |
+
+- The knob value is stored as −100..+100 % (`LaneRange::FILTER`); `dj_core::mixer::channel_filter` maps it to a cutoff.
+- DSP: a TPT state-variable filter (Simper), with the cutoff interpolated per sample so sweeps and automation don't zipper. Exactly 0 is bypassed (bit-transparent).
+- If it should sound steeper, switch to two cascaded stages (24 dB/octave); the constants live in `dj_core::mixer::filter`.

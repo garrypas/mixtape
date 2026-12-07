@@ -170,7 +170,9 @@ impl App {
     }
 
     pub fn unsaved_modal(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.pending.clone() else { return };
+        let Some(action) = self.pending.clone() else {
+            return;
+        };
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
             ui.set_max_width(380.0);
@@ -222,7 +224,9 @@ impl App {
 
     /// Check the original path again.
     pub fn refresh_missing(&mut self, ctx: &egui::Context, source: SourceId) {
-        let Some(path) = self.editor.source(source).map(|s| s.path.clone()) else { return };
+        let Some(path) = self.editor.source(source).map(|s| s.path.clone()) else {
+            return;
+        };
         if path.is_file() {
             self.missing.remove(&source);
             self.keep_bpm.insert(source);
@@ -234,14 +238,18 @@ impl App {
 
     /// Pick a replacement for a missing file, for one clip (`only`) or all its clips.
     pub fn choose_replacement(&mut self, ctx: &egui::Context, old: SourceId, only: Option<ClipId>) {
-        let Some(src) = self.editor.source(old).cloned() else { return };
+        let Some(src) = self.editor.source(old).cloned() else {
+            return;
+        };
         let mut dialog = rfd::FileDialog::new()
             .set_title(format!("Choose a replacement for “{}”", src.name))
             .add_filter("Audio", &dj_io::INPUT_EXTENSIONS);
         if let Some(dir) = src.path.parent().filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
         }
-        let Some(path) = dialog.pick_file() else { return };
+        let Some(path) = dialog.pick_file() else {
+            return;
+        };
         let info = match dj_io::probe(&path) {
             Ok(i) => i,
             Err(e) => {
@@ -249,7 +257,9 @@ impl App {
                 return;
             }
         };
-        let new = self.editor.add_source(path.clone(), info.duration, info.sample_rate, info.channels);
+        let new =
+            self.editor
+                .add_source(path.clone(), info.duration, info.sample_rate, info.channels);
         // Applied once the file is analysed, so its tempo (and so the clips' length) is known.
         self.replacing.insert(new, (old, only));
         self.analyse(ctx, new, path);
@@ -257,7 +267,9 @@ impl App {
 
     /// Called when a replacement file has been analysed.
     pub fn finish_replacement(&mut self, new: SourceId) {
-        let Some((old, only)) = self.replacing.remove(&new) else { return };
+        let Some((old, only)) = self.replacing.remove(&new) else {
+            return;
+        };
         match self.editor.replace_source(old, new, only) {
             Ok(0) => {}
             Ok(n) => {
@@ -276,7 +288,13 @@ impl App {
         }
     }
 
-    pub fn missing_controls(&mut self, ui: &mut egui::Ui, source: SourceId, clip: Option<ClipId>, compact: bool) {
+    pub fn missing_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        clip: Option<ClipId>,
+        compact: bool,
+    ) {
         let ctx = ui.ctx().clone();
         let shared = self.clips_using(source) > 1;
         if ui
@@ -287,7 +305,11 @@ impl App {
             self.refresh_missing(&ctx, source);
         }
         if ui
-            .button(if compact { "Replace…" } else { "Choose replacement…" })
+            .button(if compact {
+                "Replace…"
+            } else {
+                "Choose replacement…"
+            })
             .on_hover_text("Pick the file from its new location, for this clip")
             .clicked()
         {
@@ -350,7 +372,9 @@ impl App {
             return;
         }
 
-        let Some(d) = &mut self.export_dialog else { return };
+        let Some(d) = &mut self.export_dialog else {
+            return;
+        };
         let ff = self.ffmpeg.as_ref();
         let mut go = false;
         let mut close = false;
@@ -358,80 +382,101 @@ impl App {
             ui.set_width(420.0);
             ui.heading("Export mix");
             ui.add_space(6.0);
-            egui::Grid::new("export_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Format");
-                let before = d.settings.format;
-                egui::ComboBox::from_id_salt("exp_fmt")
-                    .selected_text(d.settings.format.label())
-                    .show_ui(ui, |ui| {
-                        for f in ExportFormat::ALL {
-                            let ok = f.available(ff);
-                            let r = ui.add_enabled(
-                                ok,
-                                egui::Button::selectable(d.settings.format == f, f.label()),
+            egui::Grid::new("export_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Format");
+                    let before = d.settings.format;
+                    egui::ComboBox::from_id_salt("exp_fmt")
+                        .selected_text(d.settings.format.label())
+                        .show_ui(ui, |ui| {
+                            for f in ExportFormat::ALL {
+                                let ok = f.available(ff);
+                                let r = ui.add_enabled(
+                                    ok,
+                                    egui::Button::selectable(d.settings.format == f, f.label()),
+                                );
+                                let r = if ok {
+                                    r
+                                } else {
+                                    r.on_disabled_hover_text(dj_io::FFMPEG_INSTALL_HELP)
+                                };
+                                if r.clicked() {
+                                    d.settings.format = f;
+                                }
+                            }
+                        });
+                    if d.settings.format != before {
+                        d.settings.normalise();
+                    }
+                    ui.end_row();
+
+                    ui.label("Sample rate");
+                    let before = d.settings.sample_rate;
+                    egui::ComboBox::from_id_salt("exp_rate")
+                        .selected_text(format!("{} Hz", d.settings.sample_rate))
+                        .show_ui(ui, |ui| {
+                            for &r in d.settings.format.sample_rates() {
+                                ui.selectable_value(
+                                    &mut d.settings.sample_rate,
+                                    r,
+                                    format!("{r} Hz"),
+                                );
+                            }
+                        });
+                    if d.settings.sample_rate != before {
+                        d.settings.normalise();
+                    }
+                    ui.end_row();
+
+                    let depths = d.settings.format.bit_depths();
+                    if !depths.is_empty() {
+                        ui.label("Bit depth");
+                        egui::ComboBox::from_id_salt("exp_depth")
+                            .selected_text(d.settings.bit_depth.label())
+                            .show_ui(ui, |ui| {
+                                for &b in depths {
+                                    ui.selectable_value(&mut d.settings.bit_depth, b, b.label());
+                                }
+                            });
+                        ui.end_row();
+                    }
+                    let rates = d.settings.format.bitrates(d.settings.sample_rate);
+                    if !rates.is_empty() {
+                        ui.label("Bitrate");
+                        egui::ComboBox::from_id_salt("exp_br")
+                            .selected_text(format!("{} kbit/s", d.settings.bitrate))
+                            .show_ui(ui, |ui| {
+                                for &b in rates {
+                                    ui.selectable_value(
+                                        &mut d.settings.bitrate,
+                                        b,
+                                        format!("{b} kbit/s"),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    ui.label("Range");
+                    ui.vertical(|ui| {
+                        ui.radio_value(&mut d.whole, true, "Whole timeline");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut d.whole, false, "From");
+                            ui.add_enabled(
+                                !d.whole,
+                                egui::TextEdit::singleline(&mut d.from).desired_width(70.0),
                             );
-                            let r = if ok { r } else { r.on_disabled_hover_text(dj_io::FFMPEG_INSTALL_HELP) };
-                            if r.clicked() {
-                                d.settings.format = f;
-                            }
-                        }
-                    });
-                if d.settings.format != before {
-                    d.settings.normalise();
-                }
-                ui.end_row();
-
-                ui.label("Sample rate");
-                let before = d.settings.sample_rate;
-                egui::ComboBox::from_id_salt("exp_rate")
-                    .selected_text(format!("{} Hz", d.settings.sample_rate))
-                    .show_ui(ui, |ui| {
-                        for &r in d.settings.format.sample_rates() {
-                            ui.selectable_value(&mut d.settings.sample_rate, r, format!("{r} Hz"));
-                        }
-                    });
-                if d.settings.sample_rate != before {
-                    d.settings.normalise();
-                }
-                ui.end_row();
-
-                let depths = d.settings.format.bit_depths();
-                if !depths.is_empty() {
-                    ui.label("Bit depth");
-                    egui::ComboBox::from_id_salt("exp_depth")
-                        .selected_text(d.settings.bit_depth.label())
-                        .show_ui(ui, |ui| {
-                            for &b in depths {
-                                ui.selectable_value(&mut d.settings.bit_depth, b, b.label());
-                            }
+                            ui.label("to");
+                            ui.add_enabled(
+                                !d.whole,
+                                egui::TextEdit::singleline(&mut d.to).desired_width(70.0),
+                            );
                         });
-                    ui.end_row();
-                }
-                let rates = d.settings.format.bitrates(d.settings.sample_rate);
-                if !rates.is_empty() {
-                    ui.label("Bitrate");
-                    egui::ComboBox::from_id_salt("exp_br")
-                        .selected_text(format!("{} kbit/s", d.settings.bitrate))
-                        .show_ui(ui, |ui| {
-                            for &b in rates {
-                                ui.selectable_value(&mut d.settings.bitrate, b, format!("{b} kbit/s"));
-                            }
-                        });
-                    ui.end_row();
-                }
-
-                ui.label("Range");
-                ui.vertical(|ui| {
-                    ui.radio_value(&mut d.whole, true, "Whole timeline");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut d.whole, false, "From");
-                        ui.add_enabled(!d.whole, egui::TextEdit::singleline(&mut d.from).desired_width(70.0));
-                        ui.label("to");
-                        ui.add_enabled(!d.whole, egui::TextEdit::singleline(&mut d.to).desired_width(70.0));
                     });
+                    ui.end_row();
                 });
-                ui.end_row();
-            });
             if ff.is_none() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(dj_io::FFMPEG_INSTALL_HELP).weak().small());
@@ -439,7 +484,8 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 go = ui.button("Export…").clicked();
-                close = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                close =
+                    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
         if close {
@@ -459,7 +505,8 @@ impl App {
             match (parse_time(&d.from), parse_time(&d.to)) {
                 (Some(a), Some(b)) if b > a => (a, b),
                 _ => {
-                    self.alert = Some("Enter a time range like 1:30 to 4:15 (end after start).".into());
+                    self.alert =
+                        Some("Enter a time range like 1:30 to 4:15 (end after start).".into());
                     return;
                 }
             }
@@ -473,7 +520,10 @@ impl App {
         else {
             return;
         };
-        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ext)) {
+        if path
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case(ext))
+        {
             path.set_extension(ext);
         }
         self.export_dialog = None;
@@ -487,7 +537,12 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let mut renderer = Renderer::new(self.snapshot(), self.opener.clone(), rate);
         renderer.seek(from);
-        let protected: Vec<PathBuf> = self.editor.sources().values().map(|s| s.path.clone()).collect();
+        let protected: Vec<PathBuf> = self
+            .editor
+            .sources()
+            .values()
+            .map(|s| s.path.clone())
+            .collect();
         let ffmpeg = self.ffmpeg.clone();
         let (job_done, job_cancel, job_path) = (done.clone(), cancel.clone(), path.clone());
         std::thread::spawn(move || {
@@ -505,7 +560,13 @@ impl App {
             let r = dj_io::export(&job_path, &settings, ffmpeg.as_ref(), &protected, &mut pull);
             let _ = tx.send(r.map_err(|e| e.0));
         });
-        self.export_job = Some(ExportJob { path, done, total, cancel, result: rx });
+        self.export_job = Some(ExportJob {
+            path,
+            done,
+            total,
+            cancel,
+            result: rx,
+        });
     }
 
     // ------------------------------------------------------------------ settings
@@ -523,28 +584,41 @@ impl App {
                     Some(f) => {
                         ui.label(format!("Using {}", f.path.display()));
                         ui.label(RichText::new(&f.version).weak().small());
-                        let enc = |e: &Option<String>| e.clone().unwrap_or_else(|| "not available".into());
-                        ui.label(RichText::new(format!(
-                            "MP3 encoder: {} · AAC encoder: {}",
-                            enc(&f.mp3_encoder),
-                            enc(&f.aac_encoder)
-                        )).weak().small());
+                        let enc = |e: &Option<String>| {
+                            e.clone().unwrap_or_else(|| "not available".into())
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "MP3 encoder: {} · AAC encoder: {}",
+                                enc(&f.mp3_encoder),
+                                enc(&f.aac_encoder)
+                            ))
+                            .weak()
+                            .small(),
+                        );
                     }
                     None => {
-                        ui.label(RichText::new("FFmpeg wasn't found.").color(ui.visuals().warn_fg_color));
+                        ui.label(
+                            RichText::new("FFmpeg wasn't found.").color(ui.visuals().warn_fg_color),
+                        );
                         ui.label(RichText::new(dj_io::FFMPEG_INSTALL_HELP).weak().small());
                     }
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("Choose FFmpeg…").clicked()
-                        && let Some(p) = rfd::FileDialog::new().set_title("Locate FFmpeg").pick_file()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .set_title("Locate FFmpeg")
+                            .pick_file()
                     {
                         self.settings.ffmpeg_path = Some(p);
                         changed = true;
                     }
                     if ui
-                        .add_enabled(self.settings.ffmpeg_path.is_some(), egui::Button::new("Find automatically"))
+                        .add_enabled(
+                            self.settings.ffmpeg_path.is_some(),
+                            egui::Button::new("Find automatically"),
+                        )
                         .on_hover_text("Search the PATH instead of using a chosen location")
                         .clicked()
                     {
@@ -553,7 +627,11 @@ impl App {
                     }
                 });
                 if let Some(p) = &self.settings.ffmpeg_path {
-                    ui.label(RichText::new(format!("Chosen location: {}", p.display())).weak().small());
+                    ui.label(
+                        RichText::new(format!("Chosen location: {}", p.display()))
+                            .weak()
+                            .small(),
+                    );
                 }
             });
         self.show_settings = open;

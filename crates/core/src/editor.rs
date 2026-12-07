@@ -367,14 +367,17 @@ impl Editor {
         new: SourceId,
         only: Option<ClipId>,
     ) -> Result<usize, EditError> {
-        let duration = self.sources.get(&new).ok_or(EditError::UnknownSource)?.duration;
+        let duration = self
+            .sources
+            .get(&new)
+            .ok_or(EditError::UnknownSource)?
+            .duration;
         self.edit(|p, s| {
             let mut taken = Vec::new();
             for (t, track) in p.tracks.iter_mut().enumerate() {
-                let (hit, keep): (Vec<Clip>, Vec<Clip>) =
-                    std::mem::take(&mut track.clips).into_iter().partition(|c| {
-                        c.source == old && only.is_none_or(|id| c.id == id)
-                    });
+                let (hit, keep): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut track.clips)
+                    .into_iter()
+                    .partition(|c| c.source == old && only.is_none_or(|id| c.id == id));
                 track.clips = keep;
                 taken.extend(hit.into_iter().map(|c| (t, c)));
             }

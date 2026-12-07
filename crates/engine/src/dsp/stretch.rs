@@ -141,8 +141,9 @@ impl Stretch {
             }
             let mut pi = 0;
             for (k, peak_of) in self.peak_of.iter_mut().enumerate() {
-                while pi + 1 < peaks.len() && (peaks[pi + 1] as isize - k as isize).abs()
-                    <= (k as isize - peaks[pi] as isize).abs()
+                while pi + 1 < peaks.len()
+                    && (peaks[pi + 1] as isize - k as isize).abs()
+                        <= (k as isize - peaks[pi] as isize).abs()
                 {
                     pi += 1;
                 }

@@ -30,6 +30,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - Resampling: Kaiser-windowed sinc. 1x/2x/4x = 8/16/32 zero crossings, with finer kernel tables. Anti-aliasing cutoff follows the speed.
 - Preserve key: phase vocoder (4096-point FFT at 44.1/48 kHz, 4x overlap) with identity phase locking.
 - EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed.
+- Filter knob per channel (silver, after the Pioneer DJM Filter): left = low-pass, right = high-pass, centre = off and bypassed. Resonant 2-pole (12 dB/octave) state-variable filter, automatable like the EQ, with its own lane. Pioneer doesn't publish its slope or cutoff range, so these are estimates (see the `dj-mixer-eq` skill). Older projects load with the filter off.
 - Worst case (two tracks, 4x quality, one time-stretched, EQ on) renders at about 69x real time in release.
 
 **Export** (⌘E)
@@ -63,7 +64,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Known limitations
 
-- **Not yet listened to.** Playback and DSP are covered by tests, but nobody has judged the sound by ear: time-stretch quality on real music (transients can soften), EQ feel and the estimated DJM shelf frequencies all need a listening pass.
+- **Not yet listened to.** Playback and DSP are covered by tests, but nobody has judged the sound by ear: time-stretch quality on real music (transients can soften), EQ feel, the estimated DJM shelf frequencies and the filter's slope and sweep range all need a listening pass.
 - The new UI (menus, export dialog, missing-file buttons) has been built and launched but not clicked through by hand.
 - FLAC export holds the compressed file in memory until it's written (about 300 MB for an hour at 16-bit).
 - AIFF export is limited to 4 GB (about 6 hours at 44.1 kHz/24-bit); the app says so if exceeded.

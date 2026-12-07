@@ -36,6 +36,7 @@ fn param_colour(p: TrackParam) -> Color32 {
         TrackParam::Eq(EqBand::LowMid) => Color32::from_rgb(170, 100, 240),
         TrackParam::Eq(EqBand::Mid) => Color32::from_rgb(80, 210, 110),
         TrackParam::Eq(EqBand::High) => Color32::from_rgb(245, 215, 60),
+        TrackParam::Filter => Color32::from_rgb(190, 195, 205),
     }
 }
 
@@ -180,6 +181,7 @@ impl Layout {
         };
         let params: Vec<TrackParam> = std::iter::once(TrackParam::Volume)
             .chain(bands.iter().map(|&b| TrackParam::Eq(b)))
+            .chain(std::iter::once(TrackParam::Filter))
             .collect();
         let fixed = RULER_H + 2.0 * GLOBAL_LANE_H + 4.0 + 2.0 * TRACK_GAP;
         let all_h = 2.0 * TRACK_LANE_H * params.len() as f32;
@@ -412,8 +414,14 @@ impl App {
                     continue;
                 }
                 let x0 = self.view.x(left, c.timeline_start).max(left);
-                let x1 = self.view.x(left, self.editor.clip_end(c)).min(l.area.right());
-                let r = Rect::from_x_y_ranges(x0 + 6.0..=x1 - 6.0, row.bottom() - 34.0..=row.bottom() - 10.0);
+                let x1 = self
+                    .view
+                    .x(left, self.editor.clip_end(c))
+                    .min(l.area.right());
+                let r = Rect::from_x_y_ranges(
+                    x0 + 6.0..=x1 - 6.0,
+                    row.bottom() - 34.0..=row.bottom() - 10.0,
+                );
                 if r.width() > 90.0 {
                     spots.push((r, c.source, c.id));
                 }
@@ -490,6 +498,11 @@ impl App {
                                         b.label(),
                                     );
                                 }
+                                ui.selectable_value(
+                                    &mut self.lane_param[t],
+                                    TrackParam::Filter,
+                                    "Filter",
+                                );
                             });
                     });
                 }
@@ -1131,7 +1144,14 @@ impl App {
     /// Approximate kick positions: a line per bar with its number, and per beat when zoomed in.
     /// Bars count from the first detected bar start in the file, so the numbers stay with the
     /// music however the clip is trimmed.
-    fn paint_beat_grid(&self, painter: &egui::Painter, c: &Clip, src: &Source, body: Rect, alpha: f32) {
+    fn paint_beat_grid(
+        &self,
+        painter: &egui::Painter,
+        c: &Clip,
+        src: &Source,
+        body: Rect,
+        alpha: f32,
+    ) {
         let (Some(bpm), Some(first)) = (c.base_bpm(src), src.downbeat) else {
             return;
         };
@@ -1153,9 +1173,16 @@ impl App {
             .into_iter()
             .find(|n| *n as f32 * px_bar >= 28.0)
             .unwrap_or(256);
-        let x_of = |s: f64| self.view.x(left, c.timeline_start + (s - c.source_start) / speed);
-        let s0 = c.source_time_at(src, self.view.t(left, area.left())).max(c.source_start);
-        let s1 = c.source_time_at(src, self.view.t(left, area.right())).min(c.source_end);
+        let x_of = |s: f64| {
+            self.view
+                .x(left, c.timeline_start + (s - c.source_start) / speed)
+        };
+        let s0 = c
+            .source_time_at(src, self.view.t(left, area.left()))
+            .max(c.source_start);
+        let s1 = c
+            .source_time_at(src, self.view.t(left, area.right()))
+            .min(c.source_end);
         let white = |a: f32| Color32::from_white_alpha((a * alpha) as u8);
         let k0 = ((s0 - first) / bar).floor().max(0.0) as i64;
         let k1 = ((s1 - first) / bar).ceil() as i64;
@@ -1177,7 +1204,10 @@ impl App {
                 } else {
                     Stroke::new(1.0, white(35.0))
                 };
-                painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], stroke);
+                painter.line_segment(
+                    [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
+                    stroke,
+                );
                 if b == 0 && k % label_every == 0 {
                     painter.text(
                         Pos2::new(x + 3.0, body.top() + 2.0),

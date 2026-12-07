@@ -187,7 +187,10 @@ impl Callback {
         for frame in data.chunks_mut(self.channels) {
             let (l, r) = if self.cons.slots() >= 2 {
                 played += 1;
-                (self.cons.pop().unwrap_or(0.0), self.cons.pop().unwrap_or(0.0))
+                (
+                    self.cons.pop().unwrap_or(0.0),
+                    self.cons.pop().unwrap_or(0.0),
+                )
             } else {
                 (0.0, 0.0)
             };
@@ -247,7 +250,8 @@ mod tests {
     #[ignore]
     fn plays_silence_on_the_default_device() {
         let mut p = Player::new();
-        p.play(Arc::new(Snapshot::default()), Arc::new(Nothing), 2.0).unwrap();
+        p.play(Arc::new(Snapshot::default()), Arc::new(Nothing), 2.0)
+            .unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let pos = p.position().unwrap();
         assert!(pos > 2.2 && pos < 2.7, "position {pos}");

@@ -19,9 +19,21 @@ struct Quality {
 
 fn quality(o: Oversampling) -> Quality {
     match o {
-        Oversampling::X1 => Quality { zeros: 8, res: 128, rolloff: 0.90 },
-        Oversampling::X2 => Quality { zeros: 16, res: 256, rolloff: 0.94 },
-        Oversampling::X4 => Quality { zeros: 32, res: 512, rolloff: 0.97 },
+        Oversampling::X1 => Quality {
+            zeros: 8,
+            res: 128,
+            rolloff: 0.90,
+        },
+        Oversampling::X2 => Quality {
+            zeros: 16,
+            res: 256,
+            rolloff: 0.94,
+        },
+        Oversampling::X4 => Quality {
+            zeros: 32,
+            res: 512,
+            rolloff: 0.97,
+        },
     }
 }
 
@@ -165,7 +177,11 @@ mod tests {
             let step = 1.05 * 44100.0 / 48000.0;
             let mut rs = Resampler::new(step, o, 0.25);
             let h = rs.history() as i64;
-            let mut feed = Sine { freq: 1000.0, rate: 44100.0, n: -h };
+            let mut feed = Sine {
+                freq: 1000.0,
+                rate: 44100.0,
+                n: -h,
+            };
             let (mut l, mut r) = (vec![0.0; 4000], vec![0.0; 4000]);
             rs.process(&mut feed, &mut l, &mut r);
             let mut err = 0.0f64;
@@ -181,7 +197,11 @@ mod tests {
     #[test]
     fn bypass_is_exact() {
         let mut rs = Resampler::new(1.0, Oversampling::X1, 0.0);
-        let mut feed = Sine { freq: 440.0, rate: 48000.0, n: 0 };
+        let mut feed = Sine {
+            freq: 440.0,
+            rate: 48000.0,
+            n: 0,
+        };
         let (mut l, mut r) = (vec![0.0; 100], vec![0.0; 100]);
         rs.process(&mut feed, &mut l, &mut r);
         let ideal = (2.0 * std::f64::consts::PI * 440.0 * 10.0 / 48000.0).sin() as f32;

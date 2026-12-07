@@ -51,7 +51,12 @@ mod tests {
             i += n;
             Ok(n)
         };
-        let s = ExportSettings { format, sample_rate: 44100, bit_depth: BitDepth::I24, bitrate: 320 };
+        let s = ExportSettings {
+            format,
+            sample_rate: 44100,
+            bit_depth: BitDepth::I24,
+            bitrate: 320,
+        };
         let ff = dj_io::find_ffmpeg(None);
         dj_io::export(&path, &s, ff.as_ref(), &[], &mut pull).unwrap();
         path
@@ -74,7 +79,10 @@ mod tests {
             let s = e.add_source(path.clone(), info.duration, info.sample_rate, info.channels);
             e.add_clip(0, s, 0.5).unwrap();
             e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
-            let snap = Arc::new(Snapshot { project: e.project().clone(), sources: e.sources().clone() });
+            let snap = Arc::new(Snapshot {
+                project: e.project().clone(),
+                sources: e.sources().clone(),
+            });
             let mut r = Renderer::new(snap, Arc::new(FileOpener), 44100);
             r.seek(1.5);
             let mut out = vec![0.0f32; 44100 * 2];
@@ -95,9 +103,15 @@ mod tests {
                     })
                     .sum()
             };
-            let best = (-50..=50).min_by(|a, b| err_at(*a).total_cmp(&err_at(*b))).unwrap();
+            let best = (-50..=50)
+                .min_by(|a, b| err_at(*a).total_cmp(&err_at(*b)))
+                .unwrap();
             assert_eq!(best, 0, "{format:?}: audio is {best} samples off");
-            assert!(err_at(0) / 42000.0 < 1e-4, "{format:?}: mismatch {}", err_at(0));
+            assert!(
+                err_at(0) / 42000.0 < 1e-4,
+                "{format:?}: mismatch {}",
+                err_at(0)
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

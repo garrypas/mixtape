@@ -86,7 +86,14 @@ impl TrackEq {
 
     /// Filter a block in place. `gains` are in dB, indexed by [`EqBand::index`].
     /// A band at exactly 0 dB is bypassed (after one block at 0 dB, so the filter settles).
-    pub fn process(&mut self, mode: EqMode, gains: [f64; 4], rate: f64, l: &mut [f32], r: &mut [f32]) {
+    pub fn process(
+        &mut self,
+        mode: EqMode,
+        gains: [f64; 4],
+        rate: f64,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
         for b in EqBand::ALL {
             let band = &mut self.bands[b.index()];
             let gain = gains[b.index()];

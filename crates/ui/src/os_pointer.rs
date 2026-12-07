@@ -7,7 +7,12 @@ use eframe::egui::{Context, Pos2};
 
 /// Pointer position in egui points, relative to the window's content area.
 pub fn pointer_pos(ctx: &Context) -> Option<Pos2> {
-    let (inner, ppp) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().native_pixels_per_point));
+    let (inner, ppp) = ctx.input(|i| {
+        (
+            i.viewport().inner_rect,
+            i.viewport().native_pixels_per_point,
+        )
+    });
     let screen = screen_pos(ppp.unwrap_or(1.0))?;
     Some(screen - inner?.min.to_vec2())
 }

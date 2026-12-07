@@ -10,7 +10,9 @@ mod player;
 mod render;
 mod source;
 
-pub use meter::{CLIP_RUN, Levels, METER_HZ, METER_MIN_DB, Meter, MeterChannel, MeterTap, PEAK_HOLD_SECS};
+pub use meter::{
+    CLIP_RUN, Levels, METER_HZ, METER_MIN_DB, Meter, MeterChannel, MeterTap, PEAK_HOLD_SECS,
+};
 pub use player::Player;
 pub use render::{Renderer, Snapshot};
 pub use source::{AudioSource, SourceOpener};

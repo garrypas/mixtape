@@ -89,6 +89,7 @@ MP3, FLAC, WAV, AIFF, M4A.
   - Crossfader (track 1 ↔ track 2)
   - Volume, per track
   - EQ bands, per track
+  - Filter knob, per channel
   - Master output volume
 - Volume, master volume and EQ values are relative to 0 dB (unchanged), and can be boosted (+dB) or cut (−dB).
   - EQ bands: −24 dB to +24 dB.
@@ -102,6 +103,12 @@ MP3, FLAC, WAV, AIFF, M4A.
 - **4-band EQ** (default): low, low-mid, mid, treble. Band frequencies as on an Allen & Heath 4-band EQ mixer (e.g. Xone:92).
 - **3-band EQ**: low, mid, treble. Band frequencies as on a Pioneer DJM-750MK2 or similar.
 - Switching from 4-band to 3-band ignores the low-mid automation and maps the other 3 bands. Switching back to 4-band adds low-mid again.
+
+### Filter
+
+- One filter knob per channel, like the Filter on a Pioneer DJM: centre (0) is off, turning left is a low-pass, turning right is a high-pass. It snaps to the centre like the other knobs.
+- The knob is silver, as on the Pioneer.
+- Slope and resonance follow the Pioneer as closely as is known (see the `dj-mixer-eq` skill).
 
 ### Crossfader curve
 
@@ -158,7 +165,7 @@ Store reusable domain knowledge (e.g. EQ band frequencies for the Allen & Heath 
 Current skills:
 
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
-- `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, with sources and confidence.
+- `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the Pioneer-style filter knob, with sources and confidence.
 
 ## Open questions
 

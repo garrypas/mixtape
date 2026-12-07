@@ -16,6 +16,30 @@ pub fn fmt_db(range: &LaneRange, v: f64) -> String {
     }
 }
 
+/// Text for a lane value: dB, crossfader position, or filter cutoff.
+pub fn fmt_value(range: &LaneRange, v: f64) -> String {
+    if *range == LaneRange::CROSSFADER {
+        format!("{v:+.2}")
+    } else if *range == LaneRange::FILTER {
+        match dj_core::mixer::channel_filter(v) {
+            None => "Off".into(),
+            Some((kind, f)) => {
+                let k = match kind {
+                    dj_core::mixer::PassKind::LowPass => "LP",
+                    dj_core::mixer::PassKind::HighPass => "HP",
+                };
+                if f >= 1000.0 {
+                    format!("{k} {:.1}k", f / 1000.0)
+                } else {
+                    format!("{k} {f:.0}")
+                }
+            }
+        }
+    } else {
+        fmt_db(range, v)
+    }
+}
+
 /// Knob size: label on top, then the dial (with its value arc and notch), then the value.
 pub const KNOB_W: f32 = 56.0;
 pub const KNOB_H: f32 = 78.0;
@@ -25,8 +49,15 @@ const KNOB_R: f32 = 17.0;
 const ARC_MARGIN: f32 = 9.0;
 
 /// A rotary knob. Drag up/down to change; double-click to return to 0.
-/// Snaps to 0 dB near the centre notch. Returns the response and a new value if changed.
-pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Response, Option<f64>) {
+/// Snaps to 0 near the centre notch. `silver` gives it a brushed-metal cap (filter knob).
+/// Returns the response and a new value if changed.
+pub fn knob(
+    ui: &mut Ui,
+    label: &str,
+    range: &LaneRange,
+    value: f64,
+    silver: bool,
+) -> (Response, Option<f64>) {
     let size = Vec2::new(KNOB_W, KNOB_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let span = range.max - range.min;
@@ -59,8 +90,28 @@ pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Respons
     let r = KNOB_R;
     let centre = Pos2::new(rect.center().x, rect.top() + LABEL_H + ARC_MARGIN + r);
     let visuals = ui.style().interact(&resp);
-    painter.circle_filled(centre, r, Color32::from_gray(45));
-    painter.circle_stroke(centre, r, visuals.fg_stroke);
+    if silver {
+        // Brushed metal: light rim, a slightly darker face, and a highlight up and to the left.
+        painter.circle_filled(centre, r, Color32::from_gray(200));
+        painter.circle_filled(centre, r - 3.0, Color32::from_gray(175));
+        painter.circle_filled(
+            centre + Vec2::new(-4.0, -5.0),
+            r * 0.45,
+            Color32::from_gray(205),
+        );
+        painter.circle_filled(
+            centre + Vec2::new(-4.0, -5.0),
+            r * 0.25,
+            Color32::from_gray(225),
+        );
+        painter.circle_stroke(centre, r, Stroke::new(1.0, Color32::from_gray(120)));
+        if resp.hovered() || resp.dragged() {
+            painter.circle_stroke(centre, r + 1.0, visuals.fg_stroke);
+        }
+    } else {
+        painter.circle_filled(centre, r, Color32::from_gray(45));
+        painter.circle_stroke(centre, r, visuals.fg_stroke);
+    }
 
     // Arc from −135° to +135°, filled from the zero point (or the minimum for volume) to the value.
     let frac = |v: f64| ((v - range.min) / span) as f32;
@@ -88,9 +139,14 @@ pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Respons
     painter.circle_filled(notch, 1.5, Color32::GRAY);
     // Pointer.
     let a = angle(to);
+    let pointer = if silver {
+        Color32::from_gray(30)
+    } else {
+        Color32::WHITE
+    };
     painter.line_segment(
         [centre, centre + Vec2::angled(a) * (r - 3.0)],
-        Stroke::new(2.5, Color32::WHITE),
+        Stroke::new(2.5, pointer),
     );
 
     painter.text(
@@ -103,11 +159,15 @@ pub fn knob(ui: &mut Ui, label: &str, range: &LaneRange, value: f64) -> (Respons
     painter.text(
         Pos2::new(rect.center().x, rect.bottom()),
         Align2::CENTER_BOTTOM,
-        fmt_db(range, shown),
+        fmt_value(range, shown),
         FontId::monospace(10.0),
         ui.visuals().text_color(),
     );
-    let resp = resp.on_hover_text("Drag up/down (Shift = fine). Double-click for 0 dB.");
+    let resp = resp.on_hover_text(if *range == LaneRange::FILTER {
+        "Left: low-pass, right: high-pass, centre: off.\nDrag up/down (Shift = fine). Double-click for off."
+    } else {
+        "Drag up/down (Shift = fine). Double-click for 0 dB."
+    });
     (resp, new)
 }
 
@@ -203,7 +263,9 @@ pub fn level_meter(ui: &mut Ui, meter: &Meter, height: f32) {
     let label_h = 11.0;
     let width = scale_w + 2.0 * bar_w + gap;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    resp.on_hover_text("Output level: peak (bar), RMS (lighter), recent peak (line), clipping (top)");
+    resp.on_hover_text(
+        "Output level: peak (bar), RMS (lighter), recent peak (line), clipping (top)",
+    );
     let painter = ui.painter_at(rect);
     let x0 = rect.left() + scale_w;
     let top = rect.top() + clip_h + 3.0;

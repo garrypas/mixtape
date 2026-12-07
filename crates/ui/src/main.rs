@@ -22,7 +22,7 @@ use dj_io::{Analysis, Ffmpeg, IoError, Settings, Waveform};
 use files::{ExportDialog, ExportJob, Pending};
 
 use timeline::{Drag, View};
-use widgets::{crossfader, fmt_db, knob, level_meter};
+use widgets::{crossfader, knob, level_meter};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -260,7 +260,10 @@ impl App {
         if !was_playing {
             self.play_start = self.cursor;
         }
-        match self.player.play(self.snapshot(), self.opener.clone(), self.cursor) {
+        match self
+            .player
+            .play(self.snapshot(), self.opener.clone(), self.cursor)
+        {
             Ok(()) => {
                 if !was_playing {
                     self.meter.reset();
@@ -616,10 +619,11 @@ impl App {
                 for t in 0..2 {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(format!("Channel {}", t + 1)).strong());
+                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Volume), "Volume");
                         for &b in bands.iter().rev() {
                             self.lane_knob(ui, LaneRef::Track(t, TrackParam::Eq(b)), b.label());
                         }
-                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Volume), "Volume");
+                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Filter), "Filter");
                     });
                     if t == 0 {
                         ui.separator();
@@ -632,7 +636,7 @@ impl App {
                     ui.add_space(4.0);
                     // Fills the space beside the tracks' EQ knobs.
                     let knob_h = widgets::KNOB_H + ui.spacing().item_spacing.y;
-                    level_meter(ui, &self.meter, bands.len() as f32 * knob_h - 4.0);
+                    level_meter(ui, &self.meter, (bands.len() + 1) as f32 * knob_h - 4.0);
                 });
             });
 
@@ -651,7 +655,8 @@ impl App {
     fn lane_knob(&mut self, ui: &mut egui::Ui, lane: LaneRef, label: &str) {
         let l = self.editor.project().lane(lane);
         let range = l.range;
-        let (resp, new) = knob(ui, label, &range, l.value_at(self.cursor));
+        let silver = matches!(lane, LaneRef::Track(_, TrackParam::Filter));
+        let (resp, new) = knob(ui, label, &range, l.value_at(self.cursor), silver);
         self.lane_widget_edit(&resp, lane, new);
     }
 
@@ -949,9 +954,5 @@ pub(crate) fn fmt_bpm(b: f64) -> String {
 }
 
 pub(crate) fn fmt_lane_value(range: &LaneRange, v: f64) -> String {
-    if *range == LaneRange::CROSSFADER {
-        format!("{v:+.2}")
-    } else {
-        fmt_db(range, v)
-    }
+    widgets::fmt_value(range, v)
 }

@@ -127,6 +127,41 @@ impl CrossfaderCurve {
     }
 }
 
+/// Which way the channel filter is cutting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    LowPass,
+    HighPass,
+}
+
+/// Channel filter settings, modelled on the Pioneer DJM Sound Colour FX "Filter"
+/// (see the `dj-mixer-eq` skill): a resonant 2-pole (12 dB/octave) filter.
+pub mod filter {
+    /// Low-pass cutoff with the knob just left of centre, and fully left.
+    pub const LP_OPEN: f64 = 20_000.0;
+    pub const LP_CLOSED: f64 = 40.0;
+    /// High-pass cutoff with the knob just right of centre, and fully right.
+    pub const HP_OPEN: f64 = 20.0;
+    pub const HP_CLOSED: f64 = 10_000.0;
+    /// Resonance: a small peak (about +2.5 dB) at the cutoff, like Pioneer's default.
+    pub const Q: f64 = 1.2;
+}
+
+/// The channel filter for a knob value in percent (−100..=100): `None` at 0 (off),
+/// a low-pass below 0 and a high-pass above, with the cutoff swept exponentially.
+pub fn channel_filter(knob: f64) -> Option<(PassKind, f64)> {
+    let x = (knob / 100.0).clamp(-1.0, 1.0);
+    if x == 0.0 {
+        None
+    } else if x < 0.0 {
+        let f = filter::LP_OPEN * (filter::LP_CLOSED / filter::LP_OPEN).powf(-x);
+        Some((PassKind::LowPass, f))
+    } else {
+        let f = filter::HP_OPEN * (filter::HP_CLOSED / filter::HP_OPEN).powf(x);
+        Some((PassKind::HighPass, f))
+    }
+}
+
 /// dB to linear gain. Values at or below `silence_db` are silent.
 pub fn db_to_gain(db: f64, silence_db: f64) -> f64 {
     if db <= silence_db {

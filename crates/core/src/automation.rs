@@ -43,6 +43,15 @@ impl LaneRange {
         snap_zero: true,
     };
 
+    /// Channel filter knob, in percent: 0 = off, negative = low-pass, positive = high-pass
+    /// (see [`crate::mixer::channel_filter`]).
+    pub const FILTER: LaneRange = LaneRange {
+        min: -100.0,
+        max: 100.0,
+        default: 0.0,
+        snap_zero: true,
+    };
+
     pub fn clamp(&self, v: f64) -> f64 {
         v.clamp(self.min, self.max)
     }
