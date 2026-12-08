@@ -16,8 +16,8 @@ use std::sync::{Arc, mpsc};
 use eframe::egui::{self, Key, RichText};
 
 use dj_core::{
-    ClipId, CrossfaderCurve, EditError, Editor, EqMode, LaneRange, LaneRef, Oversampling, SourceId,
-    TrackParam,
+    ClipId, CrossfaderCurve, DEFAULT_LOUDNESS_DB, EditError, Editor, EqMode, LaneRange, LaneRef,
+    Oversampling, SourceId, TrackParam,
 };
 use dj_engine::{METER_HZ, Meter, Player, Snapshot, SourceOpener};
 use dj_io::{Analysis, Ffmpeg, IoError, Settings, Waveform};
@@ -60,6 +60,11 @@ pub struct App {
     analysing: HashSet<SourceId>,
     tx: mpsc::Sender<AnalysisMsg>,
     rx: mpsc::Receiver<AnalysisMsg>,
+    /// Lengths (seconds) of files being dragged in from outside, to outline where they'll land.
+    /// `None` while being read, or if the file can't be read.
+    drag_in_lengths: HashMap<PathBuf, Option<f64>>,
+    drag_in_tx: mpsc::Sender<(PathBuf, Option<f64>)>,
+    drag_in_rx: mpsc::Receiver<(PathBuf, Option<f64>)>,
 
     view: View,
     cursor: f64,
@@ -89,6 +94,9 @@ pub struct App {
 
     /// Text being typed into the clip inspector's BPM fields: (clip, override, target).
     bpm_text: Option<(ClipId, String, String)>,
+    /// Text being typed into the clip inspector's loudness field.
+    /// (clip, the loudness the text was made from, text), so undo/redo refresh it.
+    loudness_text: Option<(ClipId, f64, String)>,
 
     project_path: Option<PathBuf>,
     saved_revision: u64,
@@ -113,6 +121,7 @@ impl App {
     fn new(ctx: &egui::Context) -> Self {
         ctx.set_visuals(egui::Visuals::dark());
         let (tx, rx) = mpsc::channel();
+        let (drag_in_tx, drag_in_rx) = mpsc::channel();
         let settings = Settings::load();
         let ffmpeg = dj_io::find_ffmpeg(settings.ffmpeg_path.as_deref());
         let editor = Editor::new();
@@ -123,6 +132,9 @@ impl App {
             analysing: HashSet::new(),
             tx,
             rx,
+            drag_in_lengths: HashMap::new(),
+            drag_in_tx,
+            drag_in_rx,
             view: View::default(),
             cursor: 0.0,
             playing: false,
@@ -141,6 +153,7 @@ impl App {
             meter_clock: 0.0,
             meter_due: 0.0,
             bpm_text: None,
+            loudness_text: None,
             project_path: None,
             pending: None,
             quitting: false,
@@ -230,6 +243,7 @@ impl App {
             match result {
                 Ok(a) => {
                     let keep = self.keep_bpm.remove(&id);
+                    self.editor.set_rms(id, a.rms_db);
                     if !keep {
                         self.editor.set_detected_bpm(id, a.bpm);
                     }
@@ -812,6 +826,7 @@ impl App {
                     .small(),
             );
         }
+        self.loudness_row(ui, &clip, &src);
         let speed = clip.speed(&src);
         if (speed - 1.0).abs() > 1e-9 {
             ui.label(RichText::new(format!("Speed {:+.2}%", (speed - 1.0) * 100.0)).weak());
@@ -853,6 +868,64 @@ impl App {
                 self.delete_selected();
             }
         });
+    }
+
+    /// Loudness (RMS dBFS) the clip plays at; hovering shows the file's own loudness.
+    fn loudness_row(&mut self, ui: &mut egui::Ui, clip: &dj_core::Clip, src: &dj_core::Source) {
+        let id = clip.id;
+        if self
+            .loudness_text
+            .as_ref()
+            .is_none_or(|(c, v, _)| *c != id || *v != clip.loudness_db)
+        {
+            self.loudness_text = Some((id, clip.loudness_db, fmt_db(clip.loudness_db)));
+        }
+        let intrinsic = match src.rms_db {
+            Some(db) => format!("RMS: {} dB", fmt_db(db)),
+            None if self.analysing.contains(&src.id) => "RMS: analysing…".into(),
+            None => "RMS: unknown".into(),
+        };
+        let mut commit: Option<f64> = None;
+        let mut reset_text = false;
+        ui.horizontal(|ui| {
+            ui.label("Loudness");
+            let text = &mut self.loudness_text.as_mut().unwrap().2;
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(text)
+                        .desired_width(50.0)
+                        .hint_text("dB"),
+                )
+                .on_hover_text(&intrinsic);
+            ui.label("dB RMS");
+            if r.lost_focus() {
+                match text.trim().replace('−', "-").parse::<f64>() {
+                    Ok(v) => commit = Some(v),
+                    Err(_) => reset_text = true,
+                }
+            }
+            if ui
+                .add_enabled(
+                    clip.loudness_db != DEFAULT_LOUDNESS_DB,
+                    egui::Button::new("Reset"),
+                )
+                .on_hover_text(format!("Back to {} dB RMS", fmt_db(DEFAULT_LOUDNESS_DB)))
+                .clicked()
+            {
+                commit = Some(DEFAULT_LOUDNESS_DB);
+                reset_text = true;
+            }
+        });
+        if let Some(db) = commit.filter(|&db| db != clip.loudness_db) {
+            let r = self.editor.set_loudness(id, db);
+            if r.is_err() {
+                reset_text = true;
+            }
+            self.report(r);
+        }
+        if reset_text {
+            self.loudness_text = None; // show the clip's actual value again
+        }
     }
 
     fn info_modal(&mut self, ctx: &egui::Context) {
@@ -955,6 +1028,12 @@ impl eframe::App for App {
         self.info_modal(&ctx);
         self.alert_modal(&ctx);
     }
+}
+
+/// A dB value with one decimal, without a trailing ".0" (e.g. "-16", "-8.4").
+pub(crate) fn fmt_db(db: f64) -> String {
+    let s = format!("{db:.1}");
+    s.strip_suffix(".0").unwrap_or(&s).to_string()
 }
 
 /// A BPM with up to 3 decimals, without trailing zeros (e.g. "150", "159.979").

@@ -193,6 +193,15 @@ impl Renderer {
                 let v = self.voices.get_mut(&clip.id).unwrap();
                 let (i0, i1) = ((a - f0) as usize, (b - f0) as usize);
                 v.render(&mut l[i0..i1], &mut r[i0..i1]);
+                // Transparent loudness matching. Clips on a track don't overlap, so only
+                // this clip's samples are in the slice.
+                let g = db_to_gain(clip.gain_db(src), f64::NEG_INFINITY) as f32;
+                if g != 1.0 {
+                    l[i0..i1]
+                        .iter_mut()
+                        .chain(&mut r[i0..i1])
+                        .for_each(|x| *x *= g);
+                }
                 used.insert(clip.id);
             }
             let eq_gains =
@@ -303,6 +312,86 @@ mod tests {
         e.set_lane_point(LaneRef::MasterVolume, 0.0, LaneRange::VOLUME.min);
         let out = render(&e, 44100, 1.0, 100);
         assert_eq!(out[10], 0.0); // master at −∞
+    }
+
+    #[test]
+    fn loudness_gain_applies() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        let c = e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        e.set_rms(s, Some(-10.0));
+        e.set_loudness(c, -16.0).unwrap(); // −6 dB
+        let out = render(&e, 44100, 1.0, 100);
+        assert!((out[10] - 0.5 * 10f32.powf(-6.0 / 20.0)).abs() < 1e-5);
+    }
+
+    /// Clicks every 0.5 s of source time (from 0.25 s), 10 s at 44.1 kHz.
+    struct Clicks;
+    struct ClickSource(u64);
+
+    impl AudioSource for ClickSource {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn seek(&mut self, f: u64) -> bool {
+            self.0 = f;
+            true
+        }
+        fn read(&mut self, buf: &mut [f32]) -> usize {
+            let left = (441_000u64.saturating_sub(self.0) as usize).min(buf.len() / 2);
+            for f in buf[..left * 2].as_chunks_mut::<2>().0 {
+                let on = self.0 >= 11025 && (self.0 - 11025) % 22050 < 64;
+                *f = if on { [1.0, 1.0] } else { [0.0, 0.0] };
+                self.0 += 1;
+            }
+            left
+        }
+    }
+
+    impl SourceOpener for Clicks {
+        fn open(&self, _: &Source) -> Option<Box<dyn AudioSource>> {
+            Some(Box::new(ClickSource(0)))
+        }
+    }
+
+    /// A click in the source plays at the timeline time the clip's mapping says (which is
+    /// where the waveform and beat grid are drawn), at changed tempo, both ways.
+    #[test]
+    fn tempo_change_keeps_timing() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.set_detected_bpm(s, Some(120.0));
+        let c = e.add_clip(0, s, 1.0).unwrap();
+        e.trim_clip(c, 2.0, 10.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        for (target, preserve) in [(126.0, false), (126.0, true), (110.0, false), (110.0, true)] {
+            e.set_target_bpm(c, Some(target)).unwrap();
+            e.set_preserve_key(c, preserve).unwrap();
+            let clip = e.project().clip(c).unwrap().clone();
+            let src = e.source(s).unwrap().clone();
+            // The click at source 4.25 s.
+            let want = clip.timeline_start + (4.25 - clip.source_start) / clip.speed(&src);
+            let snap = Arc::new(Snapshot {
+                project: e.project().clone(),
+                sources: e.sources().clone(),
+            });
+            for from in [0.0, want - 0.3] {
+                let mut r = Renderer::new(snap.clone(), Arc::new(Clicks), 48000);
+                r.seek(from);
+                let mut out = vec![0.0; 48000 * 6 * 2];
+                r.render(&mut out);
+                // Onset: first frame near `want` that rises above half the click's peak.
+                let w0 = ((want - 0.2 - from) * 48000.0) as usize;
+                let w1 = ((want + 0.2 - from) * 48000.0) as usize;
+                let peak = out[2 * w0..2 * w1].iter().fold(0f32, |m, x| m.max(x.abs()));
+                let i = (w0..w1).find(|&i| out[2 * i].abs() > peak * 0.5).unwrap();
+                let got = from + i as f64 / 48000.0;
+                let err_ms = (got - want) * 1000.0;
+                eprintln!("target {target} preserve {preserve} from {from:.2}: {err_ms:+.2} ms");
+                assert!(err_ms.abs() < 5.0, "{target} {preserve} from {from}: {err_ms} ms");
+            }
+        }
     }
 
     /// `cargo test -p dj-engine --release -- --ignored --nocapture render_speed`

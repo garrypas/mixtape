@@ -11,7 +11,8 @@ pub use automation::{AutoPoint, Lane, LaneRange};
 pub use editor::{EditError, Editor};
 pub use mixer::{CrossfaderCurve, EqBand, EqMode};
 pub use project::{
-    Clip, ClipId, LaneRef, Oversampling, Project, Source, SourceId, Track, TrackParam,
+    Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, Oversampling, Project, Source,
+    SourceId, Track, TrackParam,
 };
 
 /// Two clips closer than this (seconds) are treated as touching, not overlapping.

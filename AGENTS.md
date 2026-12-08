@@ -37,6 +37,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - `Player` runs the renderer on a render thread that fills a ring buffer. The audio callback only drains it and measures the meter; it never locks or allocates.
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
+- Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS).
 - Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then volume and crossfader gain. Then master volume.
 - Project files are JSON (`.djmix`), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
@@ -84,13 +85,19 @@ MP3, FLAC, WAV, AIFF, M4A.
 - Tempo changes must be high quality. Per clip resampling quality: 1x, 2x or 4x oversampling.
 - A tempo change alters the clip's length. If the new length would overlap the next clip on the same track, block the change and alert the user.
 
+## Loudness
+
+- Each file's loudness (RMS dBFS over the whole file) is measured on import.
+- By default each clip is played at −16 dB RMS, so all tracks have roughly equal loudness. This gain is transparent: to the user the clip is playing at full volume, and volume automation is relative to it.
+- The loudness can be changed per clip in the same inspector panel as the BPM. Hovering the field shows the file's own loudness, e.g. "RMS: -8 dB".
+
 ## Mixer and automation
 
 - Automation works like Logic Pro.
 - Editing automation, like Logic Pro:
   - Hovering a lane shows a text cursor; dragging selects a time range in that lane (highlighted), and the points inside it are selected.
   - Clicking on the automation line (crosshair cursor), or double-clicking anywhere in a lane, adds a point. A plain click elsewhere doesn't.
-  - Clicking a point selects it; dragging it moves it. Right-click deletes a point.
+  - Clicking a point selects it; dragging it moves it, with a vertical guide line through every track to line it up. Right-click or double-click deletes a point.
   - Delete/Backspace removes the selected points as one undo step.
 - Automatable parameters:
   - Crossfader (track 1 ↔ track 2)

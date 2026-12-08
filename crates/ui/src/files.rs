@@ -93,6 +93,7 @@ impl App {
         self.selected = None;
         self.cursor = 0.0;
         self.bpm_text = None;
+        self.loudness_text = None;
         self.meter.reset();
     }
 

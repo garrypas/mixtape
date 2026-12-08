@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use crate::TIME_EPSILON;
 use crate::mixer::{CrossfaderCurve, EqMode};
-use crate::project::{Clip, ClipId, LaneRef, Oversampling, Project, Source, SourceId};
+use crate::project::{
+    Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, Oversampling, Project, Source,
+    SourceId,
+};
 
 /// Shortest clip a trim or split may leave behind (seconds).
 pub const MIN_CLIP_LEN: f64 = 0.01;
@@ -22,6 +25,7 @@ pub enum EditError {
     /// The split point is not inside the clip.
     OutsideClip,
     InvalidBpm,
+    InvalidLoudness,
 }
 
 impl fmt::Display for EditError {
@@ -35,6 +39,7 @@ impl fmt::Display for EditError {
             EditError::TooShort => "That would make the clip too short.",
             EditError::OutsideClip => "The cursor is not inside the clip.",
             EditError::InvalidBpm => "Enter a tempo greater than 0 BPM.",
+            EditError::InvalidLoudness => "Enter a loudness between −60 and 0 dB RMS.",
         })
     }
 }
@@ -141,6 +146,7 @@ impl Editor {
                 channels,
                 detected_bpm: None,
                 downbeat: None,
+                rms_db: None,
             },
         );
         id
@@ -149,6 +155,14 @@ impl Editor {
     pub fn set_downbeat(&mut self, id: SourceId, downbeat: Option<f64>) {
         if let Some(s) = self.sources.get_mut(&id) {
             s.downbeat = downbeat;
+            self.revision += 1;
+        }
+    }
+
+    /// Record the source's measured loudness (RMS dBFS).
+    pub fn set_rms(&mut self, id: SourceId, rms_db: Option<f64>) {
+        if let Some(s) = self.sources.get_mut(&id) {
+            s.rms_db = rms_db;
             self.revision += 1;
         }
     }
@@ -250,6 +264,7 @@ impl Editor {
                 target_bpm: None,
                 preserve_key: false,
                 oversampling: Oversampling::default(),
+                loudness_db: DEFAULT_LOUDNESS_DB,
             };
             insert_clip(p, s, track, clip)?;
             Ok(id)
@@ -336,6 +351,15 @@ impl Editor {
     pub fn set_bpm_override(&mut self, id: ClipId, bpm: Option<f64>) -> Result<(), EditError> {
         check_bpm(bpm)?;
         self.update_clip(id, |c| c.bpm_override = bpm)
+    }
+
+    /// Set the loudness (RMS dBFS) a clip plays at.
+    pub fn set_loudness(&mut self, id: ClipId, db: f64) -> Result<(), EditError> {
+        let (lo, hi) = LOUDNESS_RANGE_DB;
+        if !(db.is_finite() && (lo..=hi).contains(&db)) {
+            return Err(EditError::InvalidLoudness);
+        }
+        self.update_clip(id, |c| c.loudness_db = db)
     }
 
     pub fn set_preserve_key(&mut self, id: ClipId, on: bool) -> Result<(), EditError> {
@@ -494,6 +518,26 @@ mod tests {
         let mut e = Editor::new();
         let s = e.add_source("song.wav".into(), dur, 44100, 2);
         (e, s)
+    }
+
+    #[test]
+    fn loudness_defaults_and_sets_gain() {
+        let (mut e, s) = editor_with_source(10.0);
+        let c = e.add_clip(0, s, 0.0).unwrap();
+        let clip = e.project().clip(c).unwrap().clone();
+        assert_eq!(clip.loudness_db, DEFAULT_LOUDNESS_DB);
+        assert_eq!(clip.gain_db(e.source(s).unwrap()), 0.0); // not measured yet
+        e.set_rms(s, Some(-8.0));
+        assert_eq!(clip.gain_db(e.source(s).unwrap()), -8.0);
+        e.set_loudness(c, -10.0).unwrap();
+        let clip = e.project().clip(c).unwrap();
+        assert_eq!(clip.gain_db(e.source(s).unwrap()), -2.0);
+        assert_eq!(e.set_loudness(c, 3.0), Err(EditError::InvalidLoudness));
+        e.undo();
+        assert_eq!(
+            e.project().clip(c).unwrap().loudness_db,
+            DEFAULT_LOUDNESS_DB
+        );
     }
 
     #[test]

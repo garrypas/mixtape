@@ -128,6 +128,14 @@ pub fn fmt_time_long(t: f64) -> String {
 
 // ------------------------------------------------------------------ layout & hit testing
 
+/// Files being dragged in from outside the app.
+struct FileHover {
+    /// (track, time) under the pointer, if it's over a track.
+    target: Option<(usize, f64)>,
+    /// Each hovered file's length, once known.
+    lengths: Vec<Option<f64>>,
+}
+
 /// An in-progress drag on the timeline.
 pub enum Drag {
     None,
@@ -283,14 +291,30 @@ impl Layout {
 
 enum Hit {
     Ruler,
-    ClipEdge { id: ClipId, left: bool },
-    ClipHandle { id: ClipId },
-    ClipBody { id: ClipId },
-    Point { lane: LaneRef, index: usize },
+    ClipEdge {
+        id: ClipId,
+        left: bool,
+    },
+    ClipHandle {
+        id: ClipId,
+    },
+    ClipBody {
+        id: ClipId,
+    },
+    Point {
+        lane: LaneRef,
+        index: usize,
+    },
     /// On (or very near) a lane's value line: a click adds a point.
-    LaneLine { lane: LaneRef, rect: Rect },
+    LaneLine {
+        lane: LaneRef,
+        rect: Rect,
+    },
     /// Elsewhere in a lane: a drag selects a time range.
-    Lane { lane: LaneRef, rect: Rect },
+    Lane {
+        lane: LaneRef,
+        rect: Rect,
+    },
     Empty,
 }
 
@@ -419,8 +443,11 @@ impl App {
         );
         self.scroll_and_zoom(ui, &l, &resp);
         self.pointer(ui, &l, &resp);
-        self.file_drop(ui, &l);
+        let file_hover = self.file_drop(ui, &l);
         self.paint(ui, &l);
+        if let Some(h) = &file_hover {
+            self.paint_file_drop(ui, &l, h);
+        }
         self.missing_buttons(ui, &l);
     }
 
@@ -675,16 +702,24 @@ impl App {
             }
         }
 
-        // Double-click anywhere in a lane adds a point there.
+        // Double-click on a point removes it; anywhere else in a lane adds a point there.
         if resp.double_clicked()
             && let Some(p) = pos
-            && let Hit::Lane { lane, rect } = self.hit(l, p)
         {
-            let t = self.view.t(left, p.x).max(0.0);
-            let range = self.editor.project().lane(lane).range;
-            let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
-            let index = self.editor.set_lane_point(lane, t, v);
-            self.select_point(lane, index);
+            match self.hit(l, p) {
+                Hit::Point { lane, index } => {
+                    self.editor.remove_lane_point(lane, index);
+                    self.lane_sel = None;
+                }
+                Hit::Lane { lane, rect } => {
+                    let t = self.view.t(left, p.x).max(0.0);
+                    let range = self.editor.project().lane(lane).range;
+                    let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
+                    let index = self.editor.set_lane_point(lane, t, v);
+                    self.select_point(lane, index);
+                }
+                _ => {}
+            }
         }
 
         if resp.secondary_clicked()
@@ -829,10 +864,16 @@ impl App {
 
     // ------------------------------------------------------------------ drag and drop from the OS
 
-    fn file_drop(&mut self, ui: &Ui, l: &Layout) {
-        let (hovering, dropped, pos) = ui.input(|i| {
+    /// Files dragged in from outside: returns the hovered files and where they'd land, so
+    /// [`App::paint_file_drop`] can draw it over the timeline. Imports them when dropped.
+    fn file_drop(&mut self, ui: &Ui, l: &Layout) -> Option<FileHover> {
+        let (hovered, dropped, pos) = ui.input(|i| {
             (
-                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .hovered_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>(),
                 i.raw
                     .dropped_files
                     .iter()
@@ -841,6 +882,7 @@ impl App {
                 i.pointer.latest_pos(),
             )
         });
+        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         // During a file drag egui's pointer position is stale (see os_pointer); ask the OS.
         let pos = if hovering || !dropped.is_empty() {
             crate::os_pointer::pointer_pos(ui.ctx()).or(pos)
@@ -852,61 +894,127 @@ impl App {
                 .map(|t| (t, self.view.t(l.area.left(), p.x).max(0.0)))
         });
 
-        if hovering {
-            // No pointer events arrive during a drag, so redraw to keep the highlight under it.
-            ui.ctx().request_repaint();
-            let painter = ui.painter();
-            match target {
-                Some((t, time)) => {
-                    let c = l.tracks[t].clip;
-                    let r = l.tracks[t].rect();
-                    painter.rect_filled(r, 4.0, TRACK_COLOURS[t].gamma_multiply(0.18));
-                    painter.rect_stroke(
-                        r,
-                        4.0,
-                        Stroke::new(2.0, TRACK_COLOURS[t]),
-                        StrokeKind::Inside,
-                    );
-                    let x = self.view.x(l.area.left(), time);
-                    painter.line_segment(
-                        [Pos2::new(x, c.top()), Pos2::new(x, c.bottom())],
-                        Stroke::new(2.0, Color32::WHITE),
-                    );
-                    painter.text(
-                        c.center(),
-                        Align2::CENTER_CENTER,
-                        format!("Drop to add to Channel {} at {}", t + 1, fmt_time(time)),
-                        FontId::proportional(18.0),
-                        Color32::WHITE,
-                    );
-                }
-                None => {
-                    for t in 0..2 {
-                        let c = l.tracks[t].clip;
-                        painter.rect_stroke(
-                            l.tracks[t].rect(),
-                            4.0,
-                            Stroke::new(2.0, TRACK_COLOURS[t]),
-                            StrokeKind::Inside,
-                        );
-                        painter.text(
-                            c.center(),
-                            Align2::CENTER_CENTER,
-                            format!("Drop onto Channel {}", t + 1),
-                            FontId::proportional(18.0),
-                            Color32::WHITE,
-                        );
-                    }
-                }
-            }
-        }
-
         if !dropped.is_empty() {
+            self.drag_in_lengths.clear();
             // If the pointer position can't be found, fall back to Track 1 at the cursor.
             let (track, time) = target.unwrap_or((0, self.cursor));
             let ctx = ui.ctx().clone();
             self.import(&ctx, dropped, track, time);
+            return None;
         }
+        if !hovering {
+            self.drag_in_lengths.clear();
+            return None;
+        }
+
+        // Read the lengths of newly hovered files in the background.
+        while let Ok((path, len)) = self.drag_in_rx.try_recv() {
+            if let Some(slot) = self.drag_in_lengths.get_mut(&path) {
+                *slot = len;
+            }
+        }
+        for path in &hovered {
+            if !self.drag_in_lengths.contains_key(path) && dj_io::is_supported(path) {
+                self.drag_in_lengths.insert(path.clone(), None);
+                let (tx, path) = (self.drag_in_tx.clone(), path.clone());
+                std::thread::spawn(move || {
+                    let len = dj_io::probe(&path).ok().map(|i| i.duration);
+                    let _ = tx.send((path, len));
+                });
+            }
+        }
+        // No pointer events arrive during a drag, so redraw to keep the highlight under it.
+        ui.ctx().request_repaint();
+        Some(FileHover {
+            target,
+            lengths: hovered
+                .iter()
+                .map(|p| self.drag_in_lengths.get(p).copied().flatten())
+                .collect(),
+        })
+    }
+
+    /// The drop highlight and outlines of where dragged-in files will land.
+    fn paint_file_drop(&self, ui: &Ui, l: &Layout, hover: &FileHover) {
+        let painter = ui.painter_at(l.area);
+        let Some((t, time)) = hover.target else {
+            for t in 0..2 {
+                let c = l.tracks[t].clip;
+                painter.rect_stroke(
+                    l.tracks[t].rect(),
+                    4.0,
+                    Stroke::new(2.0, TRACK_COLOURS[t]),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    c.center(),
+                    Align2::CENTER_CENTER,
+                    format!("Drop onto Channel {}", t + 1),
+                    FontId::proportional(18.0),
+                    Color32::WHITE,
+                );
+            }
+            return;
+        };
+        let left = l.area.left();
+        let c = l.tracks[t].clip;
+        painter.rect_filled(l.tracks[t].rect(), 4.0, TRACK_COLOURS[t].gamma_multiply(0.12));
+        painter.rect_stroke(
+            l.tracks[t].rect(),
+            4.0,
+            Stroke::new(2.0, TRACK_COLOURS[t]),
+            StrokeKind::Inside,
+        );
+        // One outline per file, placed one after another as the import will place them.
+        let mut start = time;
+        let mut all_ok = true;
+        for len in &hover.lengths {
+            let Some(len) = *len else {
+                continue;
+            };
+            let ok = self.editor.fits(t, start, start + len, None);
+            all_ok &= ok;
+            let r = Rect::from_x_y_ranges(
+                self.view.x(left, start)..=self.view.x(left, start + len),
+                c.top() + 4.0..=c.bottom() - 4.0,
+            );
+            painter.rect_filled(r, 6.0, TRACK_COLOURS[t].gamma_multiply(0.25));
+            painter.rect_stroke(
+                r,
+                6.0,
+                Stroke::new(
+                    2.0,
+                    if ok {
+                        Color32::from_rgb(80, 220, 110)
+                    } else {
+                        Color32::from_rgb(240, 70, 60)
+                    },
+                ),
+                StrokeKind::Outside,
+            );
+            start += len;
+        }
+        let x = self.view.x(left, time);
+        painter.line_segment(
+            [Pos2::new(x, c.top()), Pos2::new(x, c.bottom())],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+        let label = if all_ok {
+            format!("Drop to add to Channel {} at {}", t + 1, fmt_time(time))
+        } else {
+            "Overlaps another clip".to_string()
+        };
+        painter.text(
+            Pos2::new(x + 8.0, c.top() + 8.0),
+            Align2::LEFT_TOP,
+            label,
+            FontId::proportional(15.0),
+            if all_ok {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(240, 70, 60)
+            },
+        );
     }
 
     // ------------------------------------------------------------------ painting
@@ -968,7 +1076,34 @@ impl App {
                     self.view.x(left, *start)..=self.view.x(left, start + len),
                     row.top() + 4.0..=row.bottom() - 4.0,
                 );
-                self.paint_clip(&painter, c, *track, r, 0.85);
+                // Waveform and beat grid are drawn from the clip's position, so draw a copy
+                // placed where it's being dragged to.
+                let mut ghost = c.clone();
+                ghost.timeline_start = *start;
+                self.paint_clip(&painter, &ghost, *track, r, 0.85);
+                // Superimpose its beat grid on the other channel's clips where they overlap,
+                // to line the beats up.
+                let other = 1 - *track;
+                let row = l.tracks[other].clip;
+                let (g0, g1) = (*start, start + len);
+                for oc in &self.editor.project().tracks[other].clips {
+                    let (o0, o1) = (oc.timeline_start.max(g0), self.editor.clip_end(oc).min(g1));
+                    if o1 <= o0 {
+                        continue;
+                    }
+                    let body = Rect::from_x_y_ranges(
+                        self.view.x(left, o0)..=self.view.x(left, o1),
+                        row.top() + 4.0 + HANDLE_H..=row.bottom() - 4.0,
+                    );
+                    self.paint_beat_grid(
+                        &painter,
+                        &ghost,
+                        self.editor.clip_source(c),
+                        body,
+                        1.0,
+                        Some(TRACK_COLOURS[*track]),
+                    );
+                }
                 ghost_outline(&painter, r, *ok);
             }
             Drag::Trim {
@@ -1009,6 +1144,18 @@ impl App {
         // Automation lanes.
         for (lane, rect) in l.lanes() {
             self.paint_lane(&painter, lane, rect);
+        }
+
+        // While a point is dragged, a guide line through every row, to line it up with
+        // points and beats on the other tracks.
+        if let Drag::Point { lane, index } = &self.drag
+            && let Some(pt) = self.editor.project().lane(*lane).points.get(*index)
+        {
+            let x = self.view.x(left, pt.time);
+            painter.line_segment(
+                [Pos2::new(x, l.ruler.bottom()), Pos2::new(x, l.area.bottom())],
+                Stroke::new(1.0, Color32::from_white_alpha(140)),
+            );
         }
 
         // Cursor / playhead.
@@ -1202,7 +1349,7 @@ impl App {
         }
 
         if !missing {
-            self.paint_beat_grid(painter, c, src, body, alpha);
+            self.paint_beat_grid(painter, c, src, body, alpha, None);
         }
 
         let border = if missing {
@@ -1218,6 +1365,9 @@ impl App {
     /// Approximate kick positions: a line per bar with its number, and per beat when zoomed in.
     /// Bars count from the first detected bar start in the file, so the numbers stay with the
     /// music however the clip is trimmed.
+    ///
+    /// With `overlay`, draws just the lines, in that colour, over another clip (see the move
+    /// preview); `body` is then the part of the other clip to draw on.
     fn paint_beat_grid(
         &self,
         painter: &egui::Painter,
@@ -1225,6 +1375,7 @@ impl App {
         src: &Source,
         body: Rect,
         alpha: f32,
+        overlay: Option<Color32>,
     ) {
         let (Some(bpm), Some(first)) = (c.base_bpm(src), src.downbeat) else {
             return;
@@ -1258,7 +1409,8 @@ impl App {
             .source_time_at(src, self.view.t(left, area.right()))
             .min(c.source_end);
         let white = |a: f32| Color32::from_white_alpha((a * alpha) as u8);
-        let k0 = ((s0 - first) / bar).floor().max(0.0) as i64;
+        // Bars before the first detected one (k < 0) are drawn too, unnumbered.
+        let k0 = ((s0 - first) / bar).floor() as i64;
         let k1 = ((s1 - first) / bar).ceil() as i64;
         for k in k0..=k1 {
             for b in 0..4 {
@@ -1273,16 +1425,17 @@ impl App {
                 if x < area.left() || x > area.right() {
                     continue;
                 }
-                let stroke = if b == 0 {
-                    Stroke::new(1.0, white(90.0))
-                } else {
-                    Stroke::new(1.0, white(35.0))
+                let stroke = match (overlay, b == 0) {
+                    (Some(col), true) => Stroke::new(1.5, col),
+                    (Some(col), false) => Stroke::new(1.0, col.gamma_multiply(0.6)),
+                    (None, true) => Stroke::new(1.0, white(90.0)),
+                    (None, false) => Stroke::new(1.0, white(35.0)),
                 };
                 painter.line_segment(
                     [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
                     stroke,
                 );
-                if b == 0 && k % label_every == 0 {
+                if overlay.is_none() && b == 0 && k >= 0 && k % label_every == 0 {
                     painter.text(
                         Pos2::new(x + 3.0, body.top() + 2.0),
                         Align2::LEFT_TOP,

@@ -1,13 +1,13 @@
 # Project state
 
-Last updated: 2026-12-07. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-08. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 32 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 34 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
 
 ## Crates
@@ -21,6 +21,18 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Added in this round
 
+**Clip move preview**
+- While a clip is being moved, its ghost now shows the waveform and beat grid at the new position, so it can be lined up with the other channel. Previously these were drawn at the old position and hidden, leaving an empty box.
+- Where the moved clip overlaps clips on the other channel, its beat lines are drawn over them in its channel's colour (bars bold, beats fainter), to line up the kicks.
+
+**File drop preview**
+- While files are dragged in from outside, the target channel is highlighted and each file is outlined at the length it will occupy (green if it fits, red if it would overlap). Lengths are read in the background. Previously the highlight was drawn underneath the timeline and couldn't be seen.
+
+**Loudness matching**
+- Each file's RMS level (whole file, all channels, dBFS) is measured during import analysis and stored on the source.
+- Each clip plays at a target loudness, −16 dB RMS by default, by applying gain before the mixer. It's transparent: volume automation at 0 dB means "at this loudness".
+- The clip inspector's Tempo section has a Loudness field (−60 to 0 dB RMS) with Reset. Hovering it shows the file's own level (e.g. "RMS: -8.2 dB"). Undoable; splits keep the setting.
+
 **Playback**
 - Play from the cursor (Space or ▶), Pause (P or ⏸) keeps the position, Stop (Space or ⏹) returns to where playback started. Clicking the timeline while playing plays from there. Playback stops at the end of the last clip.
 - Edits made while playing are heard straight away.
@@ -31,7 +43,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - Preserve key: phase vocoder (4096-point FFT at 44.1/48 kHz, 4x overlap) with identity phase locking.
 - EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed.
 - Filter knob per channel (silver, after the Pioneer DJM Filter): left = low-pass, right = high-pass, centre = off and bypassed. Resonant 2-pole (12 dB/octave) state-variable filter, automatable like the EQ, with its own lane. Pioneer doesn't publish its slope or cutoff range, so these are estimates (see the `dj-mixer-eq` skill). Older projects load with the filter off.
-- Automation editing like Logic Pro: drag in a lane to select a time range (text cursor), Delete removes the points in it as one undo step. Points are added by clicking on the line or double-clicking in the lane.
+- Automation editing like Logic Pro: drag in a lane to select a time range (text cursor), Delete removes the points in it as one undo step. Points are added by clicking on the line or double-clicking in the lane, and removed by double-clicking or right-clicking them. While a point is dragged, a vertical guide line runs through every track and lane.
 - Worst case (two tracks, 4x quality, one time-stretched, EQ on) renders at about 69x real time in release.
 
 **Export** (⌘E)
@@ -54,7 +66,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 **UI fixes (2026-12-07)**
 - The output meter is vertical, under the master volume knob in the mixer.
 - Clips trim from either edge at any height (previously only near the top corner).
-- Beat grid on clips: a numbered line per bar, plus beat lines when zoomed in. Labels thin out to every 2, 4, 8… bars when zoomed out. Bars count from the first detected bar start in the file, so numbers stay with the music when a clip is trimmed. Beat phase: the low-band energy is folded at the beat period, and the beat is placed where the energy jumps from quiet to loud for about 90 ms (a kick's body), not on the sharpest attack, which in some tracks is the off-beat bass. Bar start: where kicks come back after 4+ quiet beats (the start of the track, drops after breakdowns), with bars assumed to be 4 beats. Checked on 2D – Hymn: the drop at 1:12.19 lands on bar 49 within 6 ms. Projects saved before this change keep their old grid until the track is re-imported.
+- Beat grid on clips: a numbered line per bar, plus beat lines when zoomed in. Labels thin out to every 2, 4, 8… bars when zoomed out. Bars count from the first detected bar start in the file, so numbers stay with the music when a clip is trimmed. Beat phase: the low-band energy is folded at the beat period, and the kick is found where the energy jumps from quiet to loud for about 90 ms (a kick's body), not on the sharpest attack, which in some tracks is the off-beat bass. The beat is then placed at the start of that rise (its sharpest relative step), not where the energy has built up: on ATB – Don't Stop! (X-Cabs Remix) the latter put every line about 45 ms late. Bars before the first detected bar start are drawn too, unnumbered, so a pickup kick isn't left off the grid. Bar start: where kicks come back after 4+ quiet beats (the start of the track, drops after breakdowns), with bars assumed to be 4 beats. Checked on 2D – Hymn: the drop at 1:12.19 lands on bar 49 within 6 ms. Projects saved before this change keep their old grid until the track is re-imported.
 
 ## Verified
 
@@ -73,6 +85,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - Output goes to the system's default device at its default rate; there's no device picker.
 - BPM detection: a coarse autocorrelation estimate, then refined over the whole track with a Fourier comb (beat frequency plus 8 harmonics) to about 0.005 BPM. The onset envelope is low-passed before decimating, so sustained bass ripple can't alias into the comb. On real tracks, the two halves of a track analysed separately agree to within 0.005 BPM. Estimates under 90 BPM are doubled, since half-time is the usual error. Tracks whose tempo really changes (live drums, tempo ramps) aren't modelled. Set `DJ_BPM_DEBUG=1` to print how well the beat grid fits.
 - Projects saved before this change keep their old, less precise detected BPMs (saved BPMs aren't re-detected on load). Re-import those files to get the new values.
+- Loudness matching uses plain RMS over the whole file (not LUFS), so long quiet intros or outros pull the measurement down. Boosting a quiet file can push peaks past full scale; there's no limiter. Until analysis finishes, a clip plays at its file's own level.
 - File drops: winit reports no pointer position during a drag, so the app reads it from the OS (AppKit on macOS, `GetCursorPos` on Windows). The Windows path hasn't been built or tested on Windows yet.
 
 ## Suggested next steps

@@ -175,7 +175,7 @@ fn find_downbeat(onset: &[f32], energy: &[f32], period: f64) -> f64 {
             after - before
         })
         .collect();
-    let (b, &peak) = step
+    let (b, _) = step
         .iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
@@ -187,21 +187,23 @@ fn find_downbeat(onset: &[f32], energy: &[f32], period: f64) -> f64 {
             eprintln!("{k:4} {}{mark}", "#".repeat((v / mx * 40.0) as usize));
         }
     }
-    let (y0, y2) = (step[(b + bins - 1) % bins], step[(b + 1) % bins]);
-    let den = y0 - 2.0 * peak + y2;
-    let delta = if den < 0.0 {
-        0.5 * (y0 - y2) / den
-    } else {
-        0.0
-    };
-    let first = ((b as f64 + delta) / bins as f64 * period + ONSET_LATENCY).rem_euclid(period);
+    // The step peaks where the kick's energy has built up, which can be tens of ms after it
+    // starts. Its start is the sharpest relative rise in the window leading up to the step.
+    let ln = |b: isize| (at(b) + 1e-9).ln();
+    let start = (b as isize - w as isize..=b as isize + 1)
+        .max_by(|x, y| (ln(*x) - ln(x - 1)).total_cmp(&(ln(*y) - ln(y - 1))))
+        .unwrap();
+    // Rise into bin `start` happened somewhere within the previous bin.
+    let first =
+        ((start as f64 - 0.5) / bins as f64 * period + ONSET_LATENCY).rem_euclid(period);
 
-    // Kick strength on each beat (low band: kicks, not hats).
+    // Kick strength on each beat (low band: kicks, not hats). The window reaches past the
+    // kick's start, as its energy can take a few hops to rise.
     let beats = ((n as f64 - first) / period).floor().max(0.0) as usize;
     let strength: Vec<f64> = (0..beats)
         .map(|k| {
             let c = (first + k as f64 * period).round() as isize;
-            (c - 2..=c + 2)
+            (c - 2..=c + 8)
                 .filter_map(|i| usize::try_from(i).ok().and_then(|i| low.get(i)))
                 .fold(0.0f32, |m, &v| m.max(v)) as f64
         })
@@ -224,6 +226,17 @@ fn find_downbeat(onset: &[f32], energy: &[f32], period: f64) -> f64 {
             votes[k % 4] += (quiet.min(64) as f64).sqrt();
         }
         quiet = if on { 0 } else { quiet + 1 };
+    }
+    if std::env::var_os("DJ_BPM_DEBUG").is_some() {
+        eprintln!("bar votes {votes:?}");
+        let mut q = usize::MAX / 2;
+        for k in 0..beats {
+            let on = strength[k] > 0.5 * median;
+            if on && q >= 4 {
+                eprintln!("  kicks return at beat {k} ({:.2} s) after {q} quiet", (first + k as f64 * period) / hops_per_sec);
+            }
+            q = if on { 0 } else { q + 1 };
+        }
     }
     let j = if votes.iter().any(|&v| v > 0.0) {
         (0..4)

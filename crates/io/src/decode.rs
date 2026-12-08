@@ -27,6 +27,8 @@ pub struct Analysis {
     pub bpm: Option<f64>,
     /// Time (seconds) of the first bar start, approximate. See [`crate::bpm::Tempo`].
     pub downbeat: Option<f64>,
+    /// RMS level of the whole file (all channels) in dBFS. `None` if it's silent.
+    pub rms_db: Option<f64>,
 }
 
 pub(crate) fn open(path: &Path) -> Result<Box<dyn FormatReader>, IoError> {
@@ -97,6 +99,7 @@ pub fn analyse(path: &Path) -> Result<Analysis, IoError> {
     let mut channels = 0;
     let mut buf: Vec<f32> = Vec::new();
     let mut stereo: Vec<f32> = Vec::new();
+    let (mut sum_sq, mut samples) = (0f64, 0u64);
 
     loop {
         let packet = match format.next_packet() {
@@ -122,6 +125,8 @@ pub fn analyse(path: &Path) -> Result<Analysis, IoError> {
             bpm = Some(BpmDetector::new(sr));
         }
         decoded.copy_to_vec_interleaved(&mut buf);
+        sum_sq += buf.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>();
+        samples += buf.len() as u64;
         let frames: &[f32] = if channels > 2 {
             stereo.clear();
             stereo.extend(buf.chunks_exact(channels).flat_map(|f| [f[0], f[1]]));
@@ -140,5 +145,11 @@ pub fn analyse(path: &Path) -> Result<Analysis, IoError> {
         waveform: wave.finish(),
         bpm: tempo.map(|t| t.bpm),
         downbeat: tempo.map(|t| t.downbeat),
+        rms_db: rms_db(sum_sq, samples),
     })
+}
+
+fn rms_db(sum_sq: f64, samples: u64) -> Option<f64> {
+    let ms = sum_sq / samples.max(1) as f64;
+    (ms > 1e-12).then(|| 10.0 * ms.log10())
 }

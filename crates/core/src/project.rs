@@ -29,6 +29,20 @@ pub struct Source {
     /// Approximate; used to draw the beat grid.
     #[serde(default)]
     pub downbeat: Option<f64>,
+    /// The file's own loudness: RMS level of the whole file in dBFS, measured on import.
+    /// `None` until analysis finishes (or if the file is silent).
+    #[serde(default)]
+    pub rms_db: Option<f64>,
+}
+
+/// Loudness (RMS dBFS) every clip is brought to by default, so tracks play at roughly equal loudness.
+pub const DEFAULT_LOUDNESS_DB: f64 = -16.0;
+
+/// Range of loudness a clip can be set to (RMS dBFS).
+pub const LOUDNESS_RANGE_DB: (f64, f64) = (-60.0, 0.0);
+
+fn default_loudness() -> f64 {
+    DEFAULT_LOUDNESS_DB
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,6 +80,10 @@ pub struct Clip {
     pub target_bpm: Option<f64>,
     pub preserve_key: bool,
     pub oversampling: Oversampling,
+    /// Loudness (RMS dBFS) the clip plays at. The gain that gets it there is applied
+    /// transparently, before the mixer: volume 0 dB means "at this loudness".
+    #[serde(default = "default_loudness")]
+    pub loudness_db: f64,
 }
 
 impl Clip {
@@ -80,6 +98,11 @@ impl Clip {
             (Some(base), Some(target)) if base > 0.0 && target > 0.0 => target / base,
             _ => 1.0,
         }
+    }
+
+    /// Gain (dB) that brings the source's own loudness to the clip's. 0 until it's measured.
+    pub fn gain_db(&self, source: &Source) -> f64 {
+        source.rms_db.map_or(0.0, |rms| self.loudness_db - rms)
     }
 
     pub fn source_len(&self) -> f64 {
