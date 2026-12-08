@@ -63,7 +63,7 @@ pub fn load_project(path: &Path) -> Result<(Project, Vec<Source>), IoError> {
     let file: ProjectFile = serde_json::from_slice(&bytes)
         .map_err(|e| IoError(format!("This isn't a readable project file ({e}).")))?;
     if file.format != FORMAT {
-        return Err(IoError("This isn't a DJ Mix project file.".into()));
+        return Err(IoError("This isn't a Mixtape project file.".into()));
     }
     if file.version > VERSION {
         return Err(IoError(

@@ -1,11 +1,11 @@
 ; Inno Setup script for the Windows installer.
-;   iscc /DAppVersion=1.2.3 /DSourceExe=path\to\dj-ui.exe /DOutputDir=dist packaging\windows\dj-mix.iss
+;   iscc /DAppVersion=1.2.3 /DSourceExe=path\to\Mixtape.exe /DOutputDir=dist packaging\windows\mixtape.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef SourceExe
-  #define SourceExe "..\..\target\release\dj-ui.exe"
+  #define SourceExe "..\..\target\release\Mixtape.exe"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
@@ -14,16 +14,17 @@
 [Setup]
 ; Keep this AppId the same across releases, so new versions upgrade the old one.
 AppId={{51E5B713-C8AE-4F6C-B2FA-F2D12EFAF080}
-AppName=DJ Mix
+AppName=Mixtape
 AppVersion={#AppVersion}
-AppVerName=DJ Mix {#AppVersion}
+AppVerName=Mixtape {#AppVersion}
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\DJ Mix
-DefaultGroupName=DJ Mix
+DefaultDirName={autopf}\Mixtape
+DefaultGroupName=Mixtape
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\DJ Mix.exe
+SetupIconFile=..\icon\icon.ico
+UninstallDisplayIcon={app}\Mixtape.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=DJ-Mix-{#AppVersion}-windows-setup
+OutputBaseFilename=Mixtape-{#AppVersion}-windows-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -37,11 +38,11 @@ PrivilegesRequiredOverridesAllowed=dialog
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "DJ Mix.exe"; Flags: ignoreversion
+Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "Mixtape.exe"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\DJ Mix"; Filename: "{app}\DJ Mix.exe"
-Name: "{autodesktop}\DJ Mix"; Filename: "{app}\DJ Mix.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Mixtape"; Filename: "{app}\Mixtape.exe"
+Name: "{autodesktop}\Mixtape"; Filename: "{app}\Mixtape.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DJ Mix.exe"; Description: "{cm:LaunchProgram,DJ Mix}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Mixtape.exe"; Description: "{cm:LaunchProgram,Mixtape}"; Flags: nowait postinstall skipifsilent

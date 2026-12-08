@@ -4,6 +4,8 @@ Last updated: 2026-12-08. Requirements are in [AGENTS.md](AGENTS.md); this file 
 
 ## Summary
 
+The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, macOS bundle and settings folder; settings are read from the old folder if the new one has none). The project extension `.djmix`, the crate names (`dj-*`) and the Windows installer AppId are unchanged, so old projects open and installs upgrade in place. The `dj-ui` binary is named `Mixtape`, so an unbundled run shows that in the Dock. App icon: a cassette tape (window, macOS bundle, Windows exe and installer); the macOS bundle was checked locally, the Windows exe icon is only built on Windows CI.
+
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).

@@ -15,6 +15,11 @@ pub struct Settings {
 }
 
 fn settings_path() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("Mixtape").join("settings.json"))
+}
+
+/// Where settings lived before the app was renamed from "DJ Mix"; read if there are none yet.
+fn old_settings_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("DJ Mix").join("settings.json"))
 }
 
@@ -22,6 +27,7 @@ impl Settings {
     pub fn load() -> Settings {
         settings_path()
             .and_then(|p| std::fs::read(p).ok())
+            .or_else(|| old_settings_path().and_then(|p| std::fs::read(p).ok()))
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }

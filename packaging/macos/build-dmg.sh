@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the app as "DJ Mix.app" inside a drag-to-Applications DMG.
+# Package the app as "Mixtape.app" inside a drag-to-Applications DMG.
 #
 #   packaging/macos/build-dmg.sh <version> <binary> <out-dir>
 #
@@ -11,9 +11,9 @@ version="$1"
 binary="$2"
 out="$3"
 
-name="DJ Mix"
-exe="dj-mix"
-bundle_id="${MACOS_BUNDLE_ID:-io.github.dj-mix}"
+name="Mixtape"
+exe="mixtape"
+bundle_id="${MACOS_BUNDLE_ID:-io.github.mixtape}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -21,6 +21,7 @@ app="$work/dmg/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/$exe"
 chmod +x "$app/Contents/MacOS/$exe"
+cp "$(dirname "$0")/../icon/icon.icns" "$app/Contents/Resources/$name.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -31,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>$name</string>
   <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleExecutable</key><string>$exe</string>
+  <key>CFBundleIconFile</key><string>$name</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
@@ -52,7 +54,7 @@ codesign --verify --strict "$app"
 
 ln -s /Applications "$work/dmg/Applications"
 mkdir -p "$out"
-dmg="$out/DJ-Mix-$version-macos.dmg"
+dmg="$out/Mixtape-$version-macos.dmg"
 rm -f "$dmg"
 hdiutil create -volname "$name $version" -srcfolder "$work/dmg" -ov -format UDZO "$dmg" >/dev/null
 if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then

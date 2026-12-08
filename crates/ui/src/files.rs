@@ -100,7 +100,7 @@ impl App {
     fn open_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Open project")
-            .add_filter("DJ Mix project", &[PROJECT_EXTENSION])
+            .add_filter("Mixtape project", &[PROJECT_EXTENSION])
             .pick_file()
         else {
             return;
@@ -144,7 +144,7 @@ impl App {
             _ => {
                 let Some(mut p) = rfd::FileDialog::new()
                     .set_title("Save project")
-                    .add_filter("DJ Mix project", &[PROJECT_EXTENSION])
+                    .add_filter("Mixtape project", &[PROJECT_EXTENSION])
                     .set_file_name(format!("{}.{PROJECT_EXTENSION}", self.project_name()))
                     .save_file()
                 else {

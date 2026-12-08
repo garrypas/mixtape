@@ -35,9 +35,9 @@ jobs:
         run: |
           cargo build -p dj-ui --release --locked --target aarch64-apple-darwin
           cargo build -p dj-ui --release --locked --target x86_64-apple-darwin
-          lipo -create -output dj-mix \
-            target/aarch64-apple-darwin/release/dj-ui \
-            target/x86_64-apple-darwin/release/dj-ui
+          lipo -create -output mixtape \
+            target/aarch64-apple-darwin/release/Mixtape \
+            target/x86_64-apple-darwin/release/Mixtape
 
       # Optional: sign with a Developer ID certificate when the secrets are set.
       # Without them the app is ad-hoc signed, and users must right-click > Open the first time.
@@ -65,7 +65,7 @@ jobs:
         env:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           MACOS_BUNDLE_ID: ${{ vars.MACOS_BUNDLE_ID }}
-        run: packaging/macos/build-dmg.sh "${GITHUB_REF_NAME#v}" dj-mix dist
+        run: packaging/macos/build-dmg.sh "${GITHUB_REF_NAME#v}" mixtape dist
 
       - name: Notarize
         env:
@@ -114,9 +114,9 @@ jobs:
           $version = "$env:GITHUB_REF_NAME".TrimStart('v')
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             "/DAppVersion=$version" `
-            "/DSourceExe=$env:GITHUB_WORKSPACE\target\release\dj-ui.exe" `
+            "/DSourceExe=$env:GITHUB_WORKSPACE\target\release\Mixtape.exe" `
             "/DOutputDir=$env:GITHUB_WORKSPACE\dist" `
-            packaging\windows\dj-mix.iss
+            packaging\windows\mixtape.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
@@ -137,7 +137,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          name: DJ Mix ${{ github.ref_name }}
+          name: Mixtape ${{ github.ref_name }}
           generate_release_notes: true
           files: dist/*
           fail_on_unmatched_files: true

@@ -1,6 +1,6 @@
 # AGENTS
 
-A desktop app for building a DJ mix from music files, written in Rust for macOS and Windows.
+**Mixtape**: a desktop app for building a DJ mix from music files, written in Rust for macOS and Windows.
 
 Update this file whenever appropriate as part of feature work.
 
@@ -19,12 +19,13 @@ Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `e
 
 ### Building and running
 
-- Run the app: `cargo run -p dj-ui --release`
+- Run the app: `cargo run -p dj-ui --release` (the binary is named `Mixtape`, so that name shows in the Dock and task manager)
 - Run tests: `cargo test --workspace`
 - Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
 - Tests that need an audio device, and a render benchmark, are ignored by default: `cargo test -p dj-engine --release -- --ignored --nocapture`
 - CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) builds and runs the tests on macOS and Windows for every push and pull request. FFmpeg isn't installed there, so the MP3/M4A export tests skip themselves.
-- Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/dj-mix.iss](packaging/windows/dj-mix.iss)) and publishes them as a GitHub release. macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
+- Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/mixtape.iss](packaging/windows/mixtape.iss)) and publishes them as a GitHub release. macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
+- App icon: a cassette tape, drawn by [packaging/icon/make_icon.py](packaging/icon/make_icon.py) (numpy only). It writes `icon.png` (window icon, embedded in the binary), `icon.icns` (macOS bundle) and `icon.ico` (Windows exe via `crates/ui/build.rs`, and the installer). Edit the script and rerun it to change the icon; commit the generated files.
 
 ### Current status
 
@@ -39,7 +40,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
 - Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS).
 - Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then volume and crossfader gain. Then master volume.
-- Project files are JSON (`.djmix`), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
+- Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
 ## Non-destructive editing

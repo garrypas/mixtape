@@ -30,16 +30,22 @@ use widgets::{crossfader, knob, level_meter};
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("DJ Mix")
+            .with_title("Mixtape")
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([1000.0, 640.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../packaging/icon/icon.png"
+                ))
+                .expect("app icon is a valid PNG"),
+            ),
         ..Default::default()
     };
     // A project file can be passed on the command line (or by the OS when opening one).
     let open = std::env::args_os().nth(1).map(PathBuf::from);
     eframe::run_native(
-        "DJ Mix",
+        "Mixtape",
         options,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx);
@@ -947,7 +953,7 @@ impl App {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let title = format!(
-            "{}{} — DJ Mix",
+            "{}{} — Mixtape",
             self.project_name(),
             if self.is_dirty() { " •" } else { "" }
         );
