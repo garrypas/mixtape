@@ -43,7 +43,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 **DSP**
 - Resampling: Kaiser-windowed sinc. 1x/2x/4x = 8/16/32 zero crossings, with finer kernel tables. Anti-aliasing cutoff follows the speed.
 - Preserve key: phase vocoder (4096-point FFT at 44.1/48 kHz, 4x overlap) with identity phase locking.
-- EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed.
+- EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed. The EQ menu labels the modes "4 Channels" and "3 Channels", with no mixer brand names.
 - Filter knob per channel (silver, after the Pioneer DJM Filter): left = low-pass, right = high-pass, centre = off and bypassed. Resonant 2-pole (12 dB/octave) state-variable filter, automatable like the EQ, with its own lane. Pioneer doesn't publish its slope or cutoff range, so these are estimates (see the `dj-mixer-eq` skill). Older projects load with the filter off.
 - Automation editing like Logic Pro: drag in a lane to select a time range (text cursor), Delete removes the points in it as one undo step. Points are added by clicking on the line or double-clicking in the lane, and removed by double-clicking or right-clicking them. While a point is dragged, a vertical guide line runs through every track and lane.
 - Worst case (two tracks, 4x quality, one time-stretched, EQ on) renders at about 69x real time in release.

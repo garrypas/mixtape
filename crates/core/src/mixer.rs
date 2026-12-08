@@ -66,8 +66,8 @@ impl EqMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            EqMode::FourBand => "4-band (Allen & Heath)",
-            EqMode::ThreeBand => "3-band (DJM-750MK2)",
+            EqMode::FourBand => "4 Channels",
+            EqMode::ThreeBand => "3 Channels",
         }
     }
 }
