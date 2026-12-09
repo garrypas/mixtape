@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{Lane, LaneRange};
-use crate::mixer::{CrossfaderCurve, EqBand, EqMode};
+use crate::mixer::{CrossfaderCurve, EqBand, EqMode, EqSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
@@ -211,6 +211,30 @@ impl Project {
         }
     }
 
+    /// The range `r` uses: EQ lanes take theirs from the EQ settings (values outside it are
+    /// kept, and clamped when played); other lanes use their own.
+    pub fn lane_range(&self, r: LaneRef, eq: &EqSettings) -> LaneRange {
+        match r {
+            LaneRef::Track(_, TrackParam::Eq(b)) => eq.range(self.eq_mode, b),
+            _ => self.lane(r).range,
+        }
+    }
+
+    /// The value of `r` at `time`, clamped to [`Project::lane_range`].
+    pub fn lane_value(&self, r: LaneRef, eq: &EqSettings, time: f64) -> f64 {
+        self.lane_range(r, eq).clamp(self.lane(r).value_at(time))
+    }
+
+    /// Bring a loaded project up to date: EQ lanes saved with an older, narrower range get the
+    /// current widest one, so points can use the full range the EQ settings allow.
+    pub fn normalise(&mut self) {
+        for t in &mut self.tracks {
+            for l in &mut t.eq {
+                l.range = LaneRange::EQ;
+            }
+        }
+    }
+
     pub fn lane_mut(&mut self, r: LaneRef) -> &mut Lane {
         match r {
             LaneRef::Track(t, TrackParam::Volume) => &mut self.tracks[t].volume,
@@ -231,5 +255,27 @@ impl Project {
 
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.find_clip(id).map(|(t, i)| &self.tracks[t].clips[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eq_lanes_use_the_eq_settings_range() {
+        let mut p = Project::default();
+        let lane = LaneRef::Track(0, TrackParam::Eq(EqBand::Low));
+        // A project saved when EQ lanes were ±24 dB gets the widest range on load.
+        p.lane_mut(lane).range.min = -24.0;
+        p.normalise();
+        p.lane_mut(lane).set_point(0.0, -40.0);
+        assert_eq!(p.lane(lane).points[0].value, -40.0);
+        // It plays at the settings' limit, and the point is kept.
+        let mut eq = EqSettings::default();
+        assert_eq!(p.lane_value(lane, &eq, 0.0), -24.0);
+        eq.four_band[0].min_db = -50.0;
+        assert_eq!(p.lane_value(lane, &eq, 0.0), -40.0);
+        assert_eq!(p.lane_range(lane, &eq).min, -50.0);
     }
 }

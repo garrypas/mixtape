@@ -82,6 +82,7 @@ mod tests {
             let snap = Arc::new(Snapshot {
                 project: e.project().clone(),
                 sources: e.sources().clone(),
+                eq: Default::default(),
             });
             let mut r = Renderer::new(snap, Arc::new(FileOpener), 44100);
             r.seek(1.5);

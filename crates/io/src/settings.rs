@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use dj_core::EqSettings;
+
 use crate::export::ExportSettings;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -12,6 +14,8 @@ pub struct Settings {
     /// FFmpeg to use instead of searching the PATH.
     pub ffmpeg_path: Option<PathBuf>,
     pub export: ExportSettings,
+    /// EQ tuning for both EQ modes (application-wide, not saved in projects).
+    pub eq: EqSettings,
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -28,7 +32,11 @@ impl Settings {
         settings_path()
             .and_then(|p| std::fs::read(p).ok())
             .or_else(|| old_settings_path().and_then(|p| std::fs::read(p).ok()))
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+            .map(|mut s| {
+                s.eq = s.eq.normalised();
+                s
+            })
             .unwrap_or_default()
     }
 

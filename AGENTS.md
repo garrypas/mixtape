@@ -107,7 +107,7 @@ MP3, FLAC, WAV, AIFF, M4A.
   - Filter knob, per channel
   - Master output volume
 - Volume, master volume and EQ values are relative to 0 dB (unchanged), and can be boosted (+dB) or cut (−dB).
-  - EQ bands: −24 dB to +24 dB.
+  - EQ bands: −24 dB to +24 dB by default; the range is set per band in Settings (see EQ settings).
   - Track and master volume: −∞ dB (silence) to +9 dB.
 - These values snap to 0 dB when dragged near it, like the centre notch on a mixer knob, so it's easy to return a value exactly to unchanged later in the mix.
 - The crossfader snaps to its centre in the same way.
@@ -118,6 +118,14 @@ MP3, FLAC, WAV, AIFF, M4A.
 - **4-band EQ** (default): low, low-mid, mid, treble. Band frequencies as on an Allen & Heath 4-band EQ mixer (e.g. Xone:92).
 - **3-band EQ**: low, mid, treble. Band frequencies as on a Pioneer DJM-750MK2 or similar.
 - Switching from 4-band to 3-band ignores the low-mid automation and maps the other 3 bands. Switching back to 4-band adds low-mid again.
+- In the UI the modes are labelled "4 Channels" and "3 Channels" (no brand names).
+
+#### EQ settings
+
+- Settings (File menu) lets the user tune the EQ, separately for 4-band and 3-band. This is application-wide (stored in the app settings, not the project) and applies to playback and export.
+- Per band: frequency (shelf turnover or peak centre); slope for the low and treble shelves (6, 12, 18 or 24 dB/octave) or Q for the mid bands; deepest cut (down to −60 dB) and biggest boost (up to +24 dB).
+- Each mode has a "Reset to defaults" button. Defaults are the band frequencies above, 12 dB/octave shelves and ±24 dB.
+- Narrowing a range never changes automation: points outside it are kept and play (and are drawn) at the nearest limit. EQ knobs keep 0 dB at the centre, with each side scaled to its own limit.
 
 ### Filter
 

@@ -50,17 +50,43 @@ const ARC_MARGIN: f32 = 9.0;
 
 /// A rotary knob. Drag up/down to change; double-click to return to 0.
 /// Snaps to 0 near the centre notch. `silver` gives it a brushed-metal cap (filter knob).
-/// Returns the response and a new value if changed.
+/// With `centre_zero`, 0 sits at 12 o'clock and each side is scaled separately, like an EQ
+/// knob with more cut than boost. Returns the response and a new value if changed.
 pub fn knob(
     ui: &mut Ui,
     label: &str,
     range: &LaneRange,
     value: f64,
     silver: bool,
+    centre_zero: bool,
 ) -> (Response, Option<f64>) {
     let size = Vec2::new(KNOB_W, KNOB_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let span = range.max - range.min;
+    let split = centre_zero && range.min < 0.0 && range.max > 0.0;
+    // Knob travel (0..=1) for a value, and back.
+    let frac = |v: f64| -> f32 {
+        if split {
+            if v < 0.0 {
+                (0.5 - 0.5 * v / range.min) as f32
+            } else {
+                (0.5 + 0.5 * v / range.max) as f32
+            }
+        } else {
+            ((v - range.min) / span) as f32
+        }
+    };
+    let value_at = |f: f64| -> f64 {
+        if split {
+            if f < 0.5 {
+                range.min * (0.5 - f) / 0.5
+            } else {
+                range.max * (f - 0.5) / 0.5
+            }
+        } else {
+            range.min + f * span
+        }
+    };
     let mut new = None;
     // Track the unsnapped position through the drag, so the knob clicks into its default
     // (0 dB) like a detent and can be dragged back out of it.
@@ -76,10 +102,16 @@ pub fn knob(
             1.0
         };
         let raw = ui.data(|d| d.get_temp::<f64>(raw_id)).unwrap_or(value);
-        let raw = range.clamp(raw - dy * span / 160.0 * fine);
+        let travel = (frac(raw) as f64 - dy / 160.0 * fine).clamp(0.0, 1.0);
+        let raw = range.clamp(value_at(travel));
         ui.data_mut(|d| d.insert_temp(raw_id, raw));
-        // Detent width: about 5% of the knob's travel either side of the default.
-        new = Some(range.snap(raw, span * 0.05));
+        // Detent: about 5% of the knob's travel either side of 0.
+        let zero = frac(0.0) as f64;
+        new = Some(if range.snap_zero && (travel - zero).abs() <= 0.05 {
+            0.0
+        } else {
+            raw
+        });
     }
     if resp.double_clicked() {
         new = Some(range.default);
@@ -114,7 +146,6 @@ pub fn knob(
     }
 
     // Arc from −135° to +135°, filled from the zero point (or the minimum for volume) to the value.
-    let frac = |v: f64| ((v - range.min) / span) as f32;
     let angle = |f: f32| (-135.0 + 270.0 * f).to_radians() - std::f32::consts::FRAC_PI_2;
     let from = if range.min < 0.0 && range.max > 0.0 {
         frac(0.0)

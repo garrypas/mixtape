@@ -4,6 +4,8 @@ use std::f64::consts::FRAC_PI_2;
 
 use serde::{Deserialize, Serialize};
 
+use crate::automation::LaneRange;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EqBand {
     Low,
@@ -45,25 +47,6 @@ impl EqMode {
         }
     }
 
-    /// Filter for `band` in this mode, or `None` if the mode doesn't use it.
-    /// Frequencies come from the `dj-mixer-eq` skill.
-    pub fn band_filter(self, band: EqBand) -> Option<BandFilter> {
-        use FilterShape::*;
-        let f = |shape, freq, q| Some(BandFilter { shape, freq, q });
-        match (self, band) {
-            // Allen & Heath Xone:92 MK2, music channels.
-            (EqMode::FourBand, EqBand::Low) => f(LowShelf, 220.0, 0.707),
-            (EqMode::FourBand, EqBand::LowMid) => f(Peak, 320.0, 0.9),
-            (EqMode::FourBand, EqBand::Mid) => f(Peak, 1800.0, 0.9),
-            (EqMode::FourBand, EqBand::High) => f(HighShelf, 2400.0, 0.707),
-            // Pioneer DJM-750MK2. Shelf turnovers are estimates (see the skill).
-            (EqMode::ThreeBand, EqBand::Low) => f(LowShelf, 150.0, 0.707),
-            (EqMode::ThreeBand, EqBand::LowMid) => None,
-            (EqMode::ThreeBand, EqBand::Mid) => f(Peak, 1000.0, 0.7),
-            (EqMode::ThreeBand, EqBand::High) => f(HighShelf, 8000.0, 0.707),
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             EqMode::FourBand => "4 Channels",
@@ -79,12 +62,205 @@ pub enum FilterShape {
     HighShelf,
 }
 
-/// The filter an EQ band uses. `q` is the peak's Q, or the shelf's Q (0.707 = slope 1).
+impl EqBand {
+    /// The filter shape this band always uses: shelves at the ends, peaks in between.
+    pub fn shape(self) -> FilterShape {
+        match self {
+            EqBand::Low => FilterShape::LowShelf,
+            EqBand::LowMid | EqBand::Mid => FilterShape::Peak,
+            EqBand::High => FilterShape::HighShelf,
+        }
+    }
+}
+
+/// The filter an EQ band uses. Shelves are `order` 1–4 (6–24 dB/octave), built from
+/// first- and second-order sections; peaks are second order with bandwidth `q`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandFilter {
     pub shape: FilterShape,
     pub freq: f64,
     pub q: f64,
+    pub order: u8,
+}
+
+/// How steeply a shelf band changes from its boost/cut level to flat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ShelfSlope {
+    Db6,
+    #[default]
+    Db12,
+    Db18,
+    Db24,
+}
+
+impl ShelfSlope {
+    pub const ALL: [ShelfSlope; 4] = [
+        ShelfSlope::Db6,
+        ShelfSlope::Db12,
+        ShelfSlope::Db18,
+        ShelfSlope::Db24,
+    ];
+
+    pub fn order(self) -> u8 {
+        self as u8 + 1
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShelfSlope::Db6 => "6 dB/oct",
+            ShelfSlope::Db12 => "12 dB/oct",
+            ShelfSlope::Db18 => "18 dB/oct",
+            ShelfSlope::Db24 => "24 dB/oct",
+        }
+    }
+}
+
+/// Limits for the EQ settings the user can choose.
+pub const EQ_FREQ_RANGE: (f64, f64) = (20.0, 20000.0);
+pub const EQ_Q_RANGE: (f64, f64) = (0.3, 4.0);
+/// The deepest cut a band can be set to allow (dB). Close to a full kill.
+pub const EQ_MAX_CUT_DB: f64 = -60.0;
+/// The biggest boost a band can be set to allow (dB).
+pub const EQ_MAX_BOOST_DB: f64 = 24.0;
+
+/// One EQ band's settings. `slope` applies to shelves, `q` to peaks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BandSettings {
+    /// Shelf turnover (half-gain point) or peak centre, in Hz.
+    pub freq: f64,
+    pub slope: ShelfSlope,
+    pub q: f64,
+    /// Deepest cut, in dB (≤ 0).
+    pub min_db: f64,
+    /// Biggest boost, in dB (≥ 0).
+    pub max_db: f64,
+}
+
+impl BandSettings {
+    const fn new(freq: f64, q: f64) -> Self {
+        BandSettings {
+            freq,
+            slope: ShelfSlope::Db12,
+            q,
+            min_db: -24.0,
+            max_db: 24.0,
+        }
+    }
+
+    /// The automation range this band allows.
+    pub fn range(&self) -> LaneRange {
+        LaneRange {
+            min: self.min_db,
+            max: self.max_db,
+            ..LaneRange::EQ
+        }
+    }
+
+    /// Clamped to the limits above (e.g. after loading a hand-edited settings file).
+    pub fn normalised(self) -> Self {
+        let ok = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        BandSettings {
+            freq: ok(self.freq, EQ_FREQ_RANGE.0, EQ_FREQ_RANGE.1, 1000.0),
+            slope: self.slope,
+            q: ok(self.q, EQ_Q_RANGE.0, EQ_Q_RANGE.1, 0.7),
+            min_db: ok(self.min_db, EQ_MAX_CUT_DB, 0.0, -24.0),
+            max_db: ok(self.max_db, 0.0, EQ_MAX_BOOST_DB, 24.0),
+        }
+    }
+}
+
+/// Application-wide EQ tuning: frequency, slope and gain limits per band, for each EQ mode.
+/// Indexed by [`EqBand::index`]; the 3-band mode's low-mid entry is unused.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqSettings {
+    pub four_band: [BandSettings; 4],
+    pub three_band: [BandSettings; 4],
+}
+
+impl Default for EqSettings {
+    fn default() -> Self {
+        EqSettings {
+            four_band: EqSettings::defaults(EqMode::FourBand),
+            three_band: EqSettings::defaults(EqMode::ThreeBand),
+        }
+    }
+}
+
+impl EqSettings {
+    /// Factory settings. Frequencies come from the `dj-mixer-eq` skill.
+    pub fn defaults(mode: EqMode) -> [BandSettings; 4] {
+        match mode {
+            // Allen & Heath Xone:92 MK2, music channels.
+            EqMode::FourBand => [
+                BandSettings::new(220.0, 0.707),
+                BandSettings::new(320.0, 0.9),
+                BandSettings::new(1800.0, 0.9),
+                BandSettings::new(2400.0, 0.707),
+            ],
+            // Pioneer DJM-750MK2. Shelf turnovers are estimates (see the skill).
+            EqMode::ThreeBand => [
+                BandSettings::new(150.0, 0.707),
+                BandSettings::new(320.0, 0.9), // unused
+                BandSettings::new(1000.0, 0.7),
+                BandSettings::new(8000.0, 0.707),
+            ],
+        }
+    }
+
+    pub fn mode(&self, mode: EqMode) -> &[BandSettings; 4] {
+        match mode {
+            EqMode::FourBand => &self.four_band,
+            EqMode::ThreeBand => &self.three_band,
+        }
+    }
+
+    pub fn mode_mut(&mut self, mode: EqMode) -> &mut [BandSettings; 4] {
+        match mode {
+            EqMode::FourBand => &mut self.four_band,
+            EqMode::ThreeBand => &mut self.three_band,
+        }
+    }
+
+    /// Settings for `band` in `mode`, or `None` if the mode doesn't use it.
+    pub fn band(&self, mode: EqMode, band: EqBand) -> Option<&BandSettings> {
+        mode.bands()
+            .contains(&band)
+            .then(|| &self.mode(mode)[band.index()])
+    }
+
+    /// Filter for `band` in `mode`, or `None` if the mode doesn't use it.
+    pub fn filter(&self, mode: EqMode, band: EqBand) -> Option<BandFilter> {
+        let b = self.band(mode, band)?;
+        let shape = band.shape();
+        Some(match shape {
+            FilterShape::Peak => BandFilter {
+                shape,
+                freq: b.freq,
+                q: b.q,
+                order: 2,
+            },
+            _ => BandFilter {
+                shape,
+                freq: b.freq,
+                q: std::f64::consts::FRAC_1_SQRT_2,
+                order: b.slope.order(),
+            },
+        })
+    }
+
+    /// The gain range `band` allows in `mode` (the widest range if the mode doesn't use it).
+    pub fn range(&self, mode: EqMode, band: EqBand) -> LaneRange {
+        self.band(mode, band)
+            .map_or(LaneRange::EQ, BandSettings::range)
+    }
+
+    pub fn normalised(mut self) -> Self {
+        for b in self.four_band.iter_mut().chain(&mut self.three_band) {
+            *b = b.normalised();
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

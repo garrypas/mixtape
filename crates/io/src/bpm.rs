@@ -194,8 +194,7 @@ fn find_downbeat(onset: &[f32], energy: &[f32], period: f64) -> f64 {
         .max_by(|x, y| (ln(*x) - ln(x - 1)).total_cmp(&(ln(*y) - ln(y - 1))))
         .unwrap();
     // Rise into bin `start` happened somewhere within the previous bin.
-    let first =
-        ((start as f64 - 0.5) / bins as f64 * period + ONSET_LATENCY).rem_euclid(period);
+    let first = ((start as f64 - 0.5) / bins as f64 * period + ONSET_LATENCY).rem_euclid(period);
 
     // Kick strength on each beat (low band: kicks, not hats). The window reaches past the
     // kick's start, as its energy can take a few hops to rise.
@@ -230,10 +229,13 @@ fn find_downbeat(onset: &[f32], energy: &[f32], period: f64) -> f64 {
     if std::env::var_os("DJ_BPM_DEBUG").is_some() {
         eprintln!("bar votes {votes:?}");
         let mut q = usize::MAX / 2;
-        for k in 0..beats {
-            let on = strength[k] > 0.5 * median;
+        for (k, &st) in strength.iter().enumerate() {
+            let on = st > 0.5 * median;
             if on && q >= 4 {
-                eprintln!("  kicks return at beat {k} ({:.2} s) after {q} quiet", (first + k as f64 * period) / hops_per_sec);
+                eprintln!(
+                    "  kicks return at beat {k} ({:.2} s) after {q} quiet",
+                    (first + k as f64 * period) / hops_per_sec
+                );
             }
             q = if on { 0 } else { q + 1 };
         }

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dj_core::mixer::db_to_gain;
-use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Project, Source, SourceId, TrackParam};
+use dj_core::{
+    Clip, ClipId, EqBand, EqSettings, LaneRange, LaneRef, Project, Source, SourceId, TrackParam,
+};
 
 use crate::dsp::eq::TrackEq;
 use crate::dsp::filter::TrackFilter;
@@ -17,6 +19,8 @@ use crate::source::{Feed, Reader, SourceOpener};
 pub struct Snapshot {
     pub project: Project,
     pub sources: BTreeMap<SourceId, Source>,
+    /// The app's EQ tuning (application-wide, so not part of the project).
+    pub eq: EqSettings,
 }
 
 impl Snapshot {
@@ -204,9 +208,11 @@ impl Renderer {
                 }
                 used.insert(clip.id);
             }
+            let eq = &self.snap.eq;
             let eq_gains =
-                EqBand::ALL.map(|b| p.lane(LaneRef::Track(ti, TrackParam::Eq(b))).value_at(tm));
-            self.eq[ti].process(p.eq_mode, eq_gains, rate, &mut l[..n], &mut r[..n]);
+                EqBand::ALL.map(|b| p.lane_value(LaneRef::Track(ti, TrackParam::Eq(b)), eq, tm));
+            let filters = EqBand::ALL.map(|b| eq.filter(p.eq_mode, b));
+            self.eq[ti].process(filters, eq_gains, rate, &mut l[..n], &mut r[..n]);
             let knob = |t| p.lane(LaneRef::Track(ti, TrackParam::Filter)).value_at(t);
             self.filter[ti].process(knob(t0), knob(t1), rate, &mut l[..n], &mut r[..n]);
         }
@@ -262,6 +268,7 @@ mod tests {
         let snap = Arc::new(Snapshot {
             project: e.project().clone(),
             sources: e.sources().clone(),
+            eq: Default::default(),
         });
         let mut r = Renderer::new(snap, Arc::new(Dc), rate);
         r.seek(from);
@@ -375,6 +382,7 @@ mod tests {
             let snap = Arc::new(Snapshot {
                 project: e.project().clone(),
                 sources: e.sources().clone(),
+                eq: Default::default(),
             });
             for from in [0.0, want - 0.3] {
                 let mut r = Renderer::new(snap.clone(), Arc::new(Clicks), 48000);
@@ -389,7 +397,10 @@ mod tests {
                 let got = from + i as f64 / 48000.0;
                 let err_ms = (got - want) * 1000.0;
                 eprintln!("target {target} preserve {preserve} from {from:.2}: {err_ms:+.2} ms");
-                assert!(err_ms.abs() < 5.0, "{target} {preserve} from {from}: {err_ms} ms");
+                assert!(
+                    err_ms.abs() < 5.0,
+                    "{target} {preserve} from {from}: {err_ms} ms"
+                );
             }
         }
     }

@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-08. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-09. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 34 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 42 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
 
 ## Crates
@@ -44,6 +44,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - Resampling: Kaiser-windowed sinc. 1x/2x/4x = 8/16/32 zero crossings, with finer kernel tables. Anti-aliasing cutoff follows the speed.
 - Preserve key: phase vocoder (4096-point FFT at 44.1/48 kHz, 4x overlap) with identity phase locking.
 - EQ: RBJ shelves and peaks at the frequencies in the `dj-mixer-eq` skill. A band at 0 dB is bypassed. The EQ menu labels the modes "4 Channels" and "3 Channels", with no mixer brand names.
+- EQ settings (File → Settings…), app-wide and per mode: band frequency, shelf slope (6/12/18/24 dB/oct; higher orders are Butterworth shelves, a cascade of first- and second-order sections with the gain shared by order) or mid-band Q, and cut/boost limits (−60…0 / 0…+24 dB), with "Reset to defaults" per mode. Saved in settings.json; sent to the renderer in the snapshot, so export matches playback. Limits clamp at render time, so automation is never rewritten; EQ lanes now store the widest range (−60…+24) and older projects are widened on load. EQ knobs keep 0 dB at 12 o'clock with each side scaled separately. Changes apply live while playing.
 - Filter knob per channel (silver, after the Pioneer DJM Filter): left = low-pass, right = high-pass, centre = off and bypassed. Resonant 2-pole (12 dB/octave) state-variable filter, automatable like the EQ, with its own lane. Pioneer doesn't publish its slope or cutoff range, so these are estimates (see the `dj-mixer-eq` skill). Older projects load with the filter off.
 - Automation editing like Logic Pro: drag in a lane to select a time range (text cursor), Delete removes the points in it as one undo step. Points are added by clicking on the line or double-clicking in the lane, and removed by double-clicking or right-clicking them. While a point is dragged, a vertical guide line runs through every track and lane.
 - Worst case (two tracks, 4x quality, one time-stretched, EQ on) renders at about 69x real time in release.

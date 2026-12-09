@@ -119,6 +119,8 @@ pub struct App {
     settings: Settings,
     ffmpeg: Option<Ffmpeg>,
     show_settings: bool,
+    /// EQ settings changed and not yet written to disk (saved when a drag ends).
+    eq_settings_unsaved: bool,
     export_dialog: Option<ExportDialog>,
     export_job: Option<ExportJob>,
 }
@@ -170,6 +172,7 @@ impl App {
             settings,
             ffmpeg,
             show_settings: false,
+            eq_settings_unsaved: false,
             export_dialog: None,
             export_job: None,
         }
@@ -277,6 +280,7 @@ impl App {
         Arc::new(Snapshot {
             project: self.editor.project().clone(),
             sources: self.editor.sources().clone(),
+            eq: self.settings.eq,
         })
     }
 
@@ -682,11 +686,17 @@ impl App {
         });
     }
 
+    /// The range `lane` uses (EQ lanes take theirs from the EQ settings).
+    pub fn lane_range(&self, lane: LaneRef) -> LaneRange {
+        self.editor.project().lane_range(lane, &self.settings.eq)
+    }
+
     fn lane_knob(&mut self, ui: &mut egui::Ui, lane: LaneRef, label: &str) {
-        let l = self.editor.project().lane(lane);
-        let range = l.range;
+        let range = self.lane_range(lane);
+        let value = range.clamp(self.editor.project().lane(lane).value_at(self.cursor));
         let silver = matches!(lane, LaneRef::Track(_, TrackParam::Filter));
-        let (resp, new) = knob(ui, label, &range, l.value_at(self.cursor), silver);
+        let eq = matches!(lane, LaneRef::Track(_, TrackParam::Eq(_)));
+        let (resp, new) = knob(ui, label, &range, value, silver, eq);
         self.lane_widget_edit(&resp, lane, new);
     }
 

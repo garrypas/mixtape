@@ -87,7 +87,9 @@ pub fn load_project(path: &Path) -> Result<(Project, Vec<Source>), IoError> {
             s
         })
         .collect();
-    Ok((file.project, sources))
+    let mut project = file.project;
+    project.normalise();
+    Ok((project, sources))
 }
 
 /// `path` relative to `dir`, if `path` is inside `dir` or a folder near it.

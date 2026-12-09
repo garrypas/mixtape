@@ -28,10 +28,11 @@ impl LaneRange {
         default: 0.0,
         snap_zero: true,
     };
-    /// EQ band gain, in dB.
+    /// EQ band gain, in dB: the widest range the EQ settings allow. The range in use comes
+    /// from the settings (see [`crate::mixer::EqSettings::range`]).
     pub const EQ: LaneRange = LaneRange {
-        min: -24.0,
-        max: 24.0,
+        min: crate::mixer::EQ_MAX_CUT_DB,
+        max: crate::mixer::EQ_MAX_BOOST_DB,
         default: 0.0,
         snap_zero: true,
     };

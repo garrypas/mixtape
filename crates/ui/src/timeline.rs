@@ -322,7 +322,8 @@ enum Hit {
 const LANE_PAD: f32 = 6.0;
 
 fn value_to_y(range: &LaneRange, v: f64, rect: Rect) -> f32 {
-    let mut f = ((v - range.min) / (range.max - range.min)) as f32;
+    // Values outside the range (EQ points beyond the current EQ settings) sit on its edge.
+    let mut f = ((range.clamp(v) - range.min) / (range.max - range.min)) as f32;
     if *range == LaneRange::CROSSFADER {
         f = 1.0 - f; // Track 1 (−1) at the top.
     }
@@ -388,17 +389,15 @@ impl App {
                 continue;
             }
             let ln = self.editor.project().lane(lane);
+            let range = self.lane_range(lane);
             for (i, p) in ln.points.iter().enumerate() {
-                let pp = Pos2::new(
-                    self.view.x(left, p.time),
-                    value_to_y(&ln.range, p.value, rect),
-                );
+                let pp = Pos2::new(self.view.x(left, p.time), value_to_y(&range, p.value, rect));
                 if pp.distance(pos) <= POINT_GRAB {
                     return Hit::Point { lane, index: i };
                 }
             }
             let t = self.view.t(left, pos.x);
-            let line_y = value_to_y(&ln.range, ln.value_at(t), rect);
+            let line_y = value_to_y(&range, ln.value_at(t), rect);
             if (line_y - pos.y).abs() <= LINE_GRAB {
                 return Hit::LaneLine { lane, rect };
             }
@@ -643,7 +642,7 @@ impl App {
                 }
                 Hit::LaneLine { lane, rect } => {
                     self.editor.begin_gesture();
-                    let range = self.editor.project().lane(lane).range;
+                    let range = self.lane_range(lane);
                     let v = range.snap(y_to_value(&range, origin.y, rect), snap_tol(&range, rect));
                     let index = self.editor.set_lane_point(lane, t, v);
                     self.select_point(lane, index);
@@ -683,7 +682,7 @@ impl App {
                     self.cursor = t;
                 }
                 Hit::LaneLine { lane, rect } => {
-                    let range = self.editor.project().lane(lane).range;
+                    let range = self.lane_range(lane);
                     let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
                     let index = self.editor.set_lane_point(lane, t, v);
                     self.select_point(lane, index);
@@ -713,7 +712,7 @@ impl App {
                 }
                 Hit::Lane { lane, rect } => {
                     let t = self.view.t(left, p.x).max(0.0);
-                    let range = self.editor.project().lane(lane).range;
+                    let range = self.lane_range(lane);
                     let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
                     let index = self.editor.set_lane_point(lane, t, v);
                     self.select_point(lane, index);
@@ -802,7 +801,7 @@ impl App {
             Drag::Point { lane, index } => {
                 let (lane, index) = (*lane, *index);
                 let rect = self.lane_rect(l, lane);
-                let range = self.editor.project().lane(lane).range;
+                let range = self.lane_range(lane);
                 let v = range.snap(y_to_value(&range, p.y, rect), snap_tol(&range, rect));
                 self.editor.move_lane_point(lane, index, t.max(0.0), v);
                 self.select_point(lane, index);
@@ -958,7 +957,11 @@ impl App {
         };
         let left = l.area.left();
         let c = l.tracks[t].clip;
-        painter.rect_filled(l.tracks[t].rect(), 4.0, TRACK_COLOURS[t].gamma_multiply(0.12));
+        painter.rect_filled(
+            l.tracks[t].rect(),
+            4.0,
+            TRACK_COLOURS[t].gamma_multiply(0.12),
+        );
         painter.rect_stroke(
             l.tracks[t].rect(),
             4.0,
@@ -1153,7 +1156,10 @@ impl App {
         {
             let x = self.view.x(left, pt.time);
             painter.line_segment(
-                [Pos2::new(x, l.ruler.bottom()), Pos2::new(x, l.area.bottom())],
+                [
+                    Pos2::new(x, l.ruler.bottom()),
+                    Pos2::new(x, l.area.bottom()),
+                ],
                 Stroke::new(1.0, Color32::from_white_alpha(140)),
             );
         }
@@ -1451,6 +1457,7 @@ impl App {
     fn paint_lane(&self, painter: &egui::Painter, lane: LaneRef, rect: Rect) {
         let p = self.editor.project();
         let ln = p.lane(lane);
+        let range = self.lane_range(lane);
         let left = painter.clip_rect().left();
         let colour = match lane {
             LaneRef::Track(_, p) => param_colour(p),
@@ -1459,17 +1466,17 @@ impl App {
         };
 
         // Zero line (the snap point).
-        let zy = value_to_y(&ln.range, 0.0, rect);
+        let zy = value_to_y(&range, 0.0, rect);
         painter.line_segment(
             [Pos2::new(rect.left(), zy), Pos2::new(rect.right(), zy)],
             Stroke::new(1.0, Color32::from_gray(55)),
         );
-        let (top_label, bottom_label) = if ln.range == LaneRange::CROSSFADER {
+        let (top_label, bottom_label) = if range == LaneRange::CROSSFADER {
             ("1".to_string(), "2".to_string())
         } else {
             (
-                fmt_lane_value(&ln.range, ln.range.max),
-                fmt_lane_value(&ln.range, ln.range.min),
+                fmt_lane_value(&range, range.max),
+                fmt_lane_value(&range, range.min),
             )
         };
         painter.text(
@@ -1492,19 +1499,19 @@ impl App {
         let t_end = self.view.t(left, rect.right());
         let mut pts = vec![Pos2::new(
             rect.left(),
-            value_to_y(&ln.range, ln.value_at(t_start), rect),
+            value_to_y(&range, ln.value_at(t_start), rect),
         )];
         for pt in &ln.points {
             if pt.time > t_start && pt.time < t_end {
                 pts.push(Pos2::new(
                     self.view.x(left, pt.time),
-                    value_to_y(&ln.range, pt.value, rect),
+                    value_to_y(&range, pt.value, rect),
                 ));
             }
         }
         pts.push(Pos2::new(
             rect.right(),
-            value_to_y(&ln.range, ln.value_at(t_end), rect),
+            value_to_y(&range, ln.value_at(t_end), rect),
         ));
         // The selected time range, behind the line.
         let sel = self.lane_sel.filter(|s| s.lane == lane);
@@ -1524,7 +1531,7 @@ impl App {
         for (i, pt) in ln.points.iter().enumerate() {
             let pos = Pos2::new(
                 self.view.x(left, pt.time),
-                value_to_y(&ln.range, pt.value, rect),
+                value_to_y(&range, pt.value, rect),
             );
             if rect.expand(5.0).contains(pos) {
                 if picked.as_ref().is_some_and(|r| r.contains(&i)) {
@@ -1542,14 +1549,14 @@ impl App {
         {
             let pos = Pos2::new(
                 self.view.x(left, pt.time),
-                value_to_y(&ln.range, pt.value, rect),
+                value_to_y(&range, pt.value, rect),
             );
             painter.text(
                 pos + Vec2::new(8.0, -8.0),
                 Align2::LEFT_BOTTOM,
                 format!(
                     "{} @ {}",
-                    fmt_lane_value(&ln.range, pt.value),
+                    fmt_lane_value(&range, pt.value),
                     fmt_time(pt.time)
                 ),
                 FontId::monospace(10.0),

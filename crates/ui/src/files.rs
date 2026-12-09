@@ -6,7 +6,8 @@ use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
 
-use dj_core::{ClipId, Editor, SourceId};
+use dj_core::mixer::{EQ_FREQ_RANGE, EQ_MAX_BOOST_DB, EQ_MAX_CUT_DB, EQ_Q_RANGE, FilterShape};
+use dj_core::{BandSettings, ClipId, Editor, EqMode, EqSettings, ShelfSlope, SourceId};
 use dj_engine::Renderer;
 use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION};
 
@@ -575,6 +576,8 @@ impl App {
     pub fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_settings;
         let mut changed = false;
+        let eq_before = self.settings.eq;
+        let project_mode = self.editor.project().eq_mode;
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
@@ -634,8 +637,32 @@ impl App {
                             .small(),
                     );
                 }
+
+                ui.separator();
+                ui.label(RichText::new("EQ").strong());
+                ui.label(
+                    RichText::new(
+                        "Applies to every project, in playback and export. Automation outside \
+                         a band's range is kept, and plays at the nearest limit.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                for mode in [EqMode::FourBand, EqMode::ThreeBand] {
+                    eq_mode_settings(ui, mode, mode == project_mode, &mut self.settings.eq);
+                }
             });
         self.show_settings = open;
+        if self.settings.eq != eq_before {
+            self.settings.eq = self.settings.eq.normalised();
+            self.sent_revision = u64::MAX; // playback picks up the new EQ
+            self.eq_settings_unsaved = true;
+        }
+        // Save once a drag has finished, not on every frame of it.
+        if self.eq_settings_unsaved && !ctx.input(|i| i.pointer.any_down()) {
+            self.eq_settings_unsaved = false;
+            self.settings.save();
+        }
         if changed {
             self.ffmpeg = dj_io::find_ffmpeg(self.settings.ffmpeg_path.as_deref());
             if self.ffmpeg.is_none() && self.settings.ffmpeg_path.is_some() {
@@ -644,6 +671,89 @@ impl App {
             self.settings.save();
         }
     }
+}
+
+/// One EQ mode's settings: a row per band, and a reset button.
+fn eq_mode_settings(ui: &mut egui::Ui, mode: EqMode, open: bool, eq: &mut EqSettings) {
+    egui::CollapsingHeader::new(mode.label())
+        .id_salt(("eq_settings", mode as u8))
+        .default_open(open)
+        .show(ui, |ui| {
+            egui::Grid::new(("eq_grid", mode as u8))
+                .num_columns(5)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    for h in ["Band", "Frequency", "Slope", "Cut to", "Boost to"] {
+                        ui.label(RichText::new(h).weak());
+                    }
+                    ui.end_row();
+                    for &band in mode.bands().iter().rev() {
+                        let b = &mut eq.mode_mut(mode)[band.index()];
+                        ui.label(band.label());
+                        let f = b.freq;
+                        ui.add(
+                            egui::DragValue::new(&mut b.freq)
+                                .range(EQ_FREQ_RANGE.0..=EQ_FREQ_RANGE.1)
+                                .speed(f * 0.005)
+                                .fixed_decimals(0)
+                                .suffix(" Hz"),
+                        )
+                        .on_hover_text(match band.shape() {
+                            FilterShape::Peak => "Centre frequency",
+                            _ => "Turnover: where the shelf is at half its boost or cut",
+                        });
+                        if band.shape() == FilterShape::Peak {
+                            ui.add(
+                                egui::DragValue::new(&mut b.q)
+                                    .range(EQ_Q_RANGE.0..=EQ_Q_RANGE.1)
+                                    .speed(0.01)
+                                    .fixed_decimals(2)
+                                    .prefix("Q "),
+                            )
+                            .on_hover_text("Width of the band: higher is narrower");
+                        } else {
+                            egui::ComboBox::from_id_salt(("eq_slope", mode as u8, band.index()))
+                                .selected_text(b.slope.label())
+                                .show_ui(ui, |ui| {
+                                    for sl in ShelfSlope::ALL {
+                                        ui.selectable_value(&mut b.slope, sl, sl.label());
+                                    }
+                                });
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut b.min_db)
+                                .range(EQ_MAX_CUT_DB..=0.0)
+                                .speed(0.1)
+                                .fixed_decimals(1)
+                                .suffix(" dB"),
+                        )
+                        .on_hover_text("Deepest cut the knob and automation reach");
+                        ui.add(
+                            egui::DragValue::new(&mut b.max_db)
+                                .range(0.0..=EQ_MAX_BOOST_DB)
+                                .speed(0.1)
+                                .fixed_decimals(1)
+                                .suffix(" dB"),
+                        )
+                        .on_hover_text("Biggest boost the knob and automation reach");
+                        ui.end_row();
+                    }
+                });
+            let defaults = EqSettings::defaults(mode);
+            let used = |a: &[BandSettings; 4]| {
+                mode.bands()
+                    .iter()
+                    .map(|b| a[b.index()])
+                    .collect::<Vec<_>>()
+            };
+            let is_default = used(eq.mode(mode)) == used(&defaults);
+            if ui
+                .add_enabled(!is_default, egui::Button::new("Reset to defaults"))
+                .clicked()
+            {
+                *eq.mode_mut(mode) = defaults;
+            }
+        });
 }
 
 const CANCELLED: &str = "Export cancelled.";
