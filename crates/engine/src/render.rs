@@ -8,8 +8,8 @@ use dj_core::{
     Clip, ClipId, EqBand, EqSettings, LaneRange, LaneRef, Project, Source, SourceId, TrackParam,
 };
 
+use crate::dsp::color::TrackColor;
 use crate::dsp::eq::TrackEq;
-use crate::dsp::filter::TrackFilter;
 use crate::dsp::resample::Resampler;
 use crate::dsp::stretch::Stretch;
 use crate::source::{Feed, Reader, SourceOpener};
@@ -97,7 +97,7 @@ pub struct Renderer {
     pos: u64,
     voices: HashMap<ClipId, Voice>,
     eq: [TrackEq; 2],
-    filter: [TrackFilter; 2],
+    color: [TrackColor; 2],
     bufs: [[Vec<f32>; 2]; 2],
 }
 
@@ -110,7 +110,7 @@ impl Renderer {
             pos: 0,
             voices: HashMap::new(),
             eq: Default::default(),
-            filter: Default::default(),
+            color: Default::default(),
             bufs: std::array::from_fn(|_| [vec![0.0; BLOCK], vec![0.0; BLOCK]]),
         }
     }
@@ -130,8 +130,8 @@ impl Renderer {
         for e in &mut self.eq {
             e.reset();
         }
-        for f in &mut self.filter {
-            f.reset();
+        for c in &mut self.color {
+            c.reset();
         }
     }
 
@@ -175,10 +175,15 @@ impl Renderer {
             let [l, r] = &mut self.bufs[ti];
             l[..n].fill(0.0);
             r[..n].fill(0.0);
+            // Tempo of the clip playing mid-block (Dub Echo's timing).
+            let mut bpm = None;
             for clip in &track.clips {
                 let Some(src) = snap.sources.get(&clip.source) else {
                     continue;
                 };
+                if clip.timeline_start <= tm && tm < clip.timeline_end(src) {
+                    bpm = clip.target_bpm.or(clip.base_bpm(src));
+                }
                 let cs = (clip.timeline_start * rate).round() as u64;
                 let ce = (clip.timeline_end(src) * rate).round() as u64;
                 let (a, b) = (cs.max(f0), ce.min(f1));
@@ -213,7 +218,15 @@ impl Renderer {
             let filters = EqBand::ALL.map(|b| eq.filter(p.eq_mode, b));
             self.eq[ti].process(filters, eq_gains, rate, &mut l[..n], &mut r[..n]);
             let knob = |t| p.lane(LaneRef::Track(ti, TrackParam::Filter)).value_at(t);
-            self.filter[ti].process(knob(t0), knob(t1), rate, &mut l[..n], &mut r[..n]);
+            self.color[ti].process(
+                p.color_fx_at(tm),
+                knob(t0),
+                knob(t1),
+                bpm,
+                rate,
+                &mut l[..n],
+                &mut r[..n],
+            );
         }
 
         let [a, b] = &self.bufs;
@@ -323,6 +336,28 @@ mod tests {
         e.set_lane_point(LaneRef::MasterVolume, 0.0, LaneRange::VOLUME.min);
         let out = render(&e, 44100, 1.0, 100);
         assert_eq!(out[10], 0.0); // master at −∞
+    }
+
+    #[test]
+    fn color_fx_automation_switches_the_effect() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        e.set_lane_point(LaneRef::Track(0, TrackParam::Filter), 0.0, -100.0);
+        // Filter (a low-pass, which passes the DC source) until 1 s, then Noise.
+        e.set_lane_point(LaneRef::ColorFx, 0.0, 3.0);
+        e.set_lane_point(LaneRef::ColorFx, 1.0, 2.0);
+        let out = render(&e, 44100, 0.0, 88200);
+        let left = |a: usize, b: usize| -> Vec<f32> { (a..b).map(|i| out[2 * i]).collect() };
+        let spread = |v: Vec<f32>| {
+            let (lo, hi) = v
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+            hi - lo
+        };
+        assert!(spread(left(30_000, 40_000)) < 1e-3); // steady DC through the low-pass
+        assert!(spread(left(60_000, 80_000)) > 1e-3); // noise mixed in
     }
 
     #[test]

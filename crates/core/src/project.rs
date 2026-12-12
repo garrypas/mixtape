@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{Lane, LaneRange};
-use crate::mixer::{CrossfaderCurve, EqBand, EqMode, EqSettings, db_to_gain, fader_pos};
+use crate::mixer::{ColorFx, CrossfaderCurve, EqBand, EqMode, EqSettings, db_to_gain, fader_pos};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
@@ -129,7 +129,7 @@ pub enum TrackParam {
     /// The channel's volume fader (0..=10).
     Volume,
     Eq(EqBand),
-    /// The channel's low/high-pass filter knob.
+    /// The channel's Color knob, which controls the selected [`ColorFx`] (Filter by default).
     Filter,
 }
 
@@ -138,7 +138,7 @@ impl TrackParam {
         match self {
             TrackParam::Volume => "Volume",
             TrackParam::Eq(b) => b.label(),
-            TrackParam::Filter => "Filter",
+            TrackParam::Filter => "Color",
         }
     }
 }
@@ -149,6 +149,8 @@ pub enum LaneRef {
     Track(usize, TrackParam),
     Crossfader,
     MasterVolume,
+    /// Which effect every channel's Color knob controls (stepped: one of [`ColorFx::ALL`]).
+    ColorFx,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -193,6 +195,30 @@ impl Default for Track {
     }
 }
 
+fn color_fx_lane() -> Lane {
+    Lane::new(LaneRange::COLOR_FX)
+}
+
+/// The Color FX lane, or the single effect saved by earlier versions (as a point at 0).
+fn color_fx_from_either<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Lane, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Lane(Lane),
+        Fixed(ColorFx),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Lane(l) => l,
+        Either::Fixed(fx) => {
+            let mut l = color_fx_lane();
+            if fx != ColorFx::default() {
+                l.set_point(0.0, fx.lane_value());
+            }
+            l
+        }
+    })
+}
+
 /// Display heights (pixels) of automation lanes the user has resized, saved with the project.
 /// Lanes not listed use their default height.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -211,7 +237,8 @@ impl LaneHeights {
     }
 }
 
-/// Everything that undo/redo covers (except `lane_heights`, which undo leaves alone). Sources live outside this (see [`crate::Editor`])
+/// Everything that undo/redo covers (except the view settings `lane_heights` and
+/// `open_lanes`, which undo leaves alone). Sources live outside this (see [`crate::Editor`])
 /// because analysis results are not user edits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -220,9 +247,17 @@ pub struct Project {
     pub master_volume: Lane,
     pub eq_mode: EqMode,
     pub crossfader_curve: CrossfaderCurve,
+    /// Which effect every channel's Color knob controls, over time ([`LaneRange::COLOR_FX`]).
+    /// Projects saved when it was a single choice load it as one point at the start.
+    #[serde(default = "color_fx_lane", deserialize_with = "color_fx_from_either")]
+    pub color_fx: Lane,
     /// View setting, not an edit: kept as it is by undo and redo.
     #[serde(default)]
     pub lane_heights: LaneHeights,
+    /// Lanes in a folding row (master volume, Color FX) that are unfolded. View setting,
+    /// like `lane_heights`. Missing (older projects): all folded.
+    #[serde(default)]
+    pub open_lanes: Vec<LaneRef>,
 }
 
 impl Default for Project {
@@ -233,7 +268,9 @@ impl Default for Project {
             master_volume: Lane::new(LaneRange::VOLUME),
             eq_mode: EqMode::default(),
             crossfader_curve: CrossfaderCurve::default(),
+            color_fx: color_fx_lane(),
             lane_heights: LaneHeights::default(),
+            open_lanes: Vec::new(),
         }
     }
 }
@@ -246,6 +283,7 @@ impl Project {
             LaneRef::Track(t, TrackParam::Filter) => &self.tracks[t].filter,
             LaneRef::Crossfader => &self.crossfader,
             LaneRef::MasterVolume => &self.master_volume,
+            LaneRef::ColorFx => &self.color_fx,
         }
     }
 
@@ -281,6 +319,16 @@ impl Project {
         }
     }
 
+    /// Whether a lane in a folding row is unfolded.
+    pub fn lane_open(&self, lane: LaneRef) -> bool {
+        self.open_lanes.contains(&lane)
+    }
+
+    /// The effect the Color knobs control at `time`.
+    pub fn color_fx_at(&self, time: f64) -> ColorFx {
+        ColorFx::from_lane(self.color_fx.value_at(time))
+    }
+
     pub fn lane_mut(&mut self, r: LaneRef) -> &mut Lane {
         match r {
             LaneRef::Track(t, TrackParam::Volume) => &mut self.tracks[t].fader,
@@ -288,6 +336,7 @@ impl Project {
             LaneRef::Track(t, TrackParam::Filter) => &mut self.tracks[t].filter,
             LaneRef::Crossfader => &mut self.crossfader,
             LaneRef::MasterVolume => &mut self.master_volume,
+            LaneRef::ColorFx => &mut self.color_fx,
         }
     }
 
@@ -307,6 +356,23 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_color_fx_from_earlier_versions_loads_as_a_lane() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        v["color_fx"] = serde_json::json!("Sweep");
+        let p: Project = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(p.color_fx_at(0.0), ColorFx::Sweep);
+        assert_eq!(p.color_fx_at(100.0), ColorFx::Sweep);
+        v.as_object_mut().unwrap().remove("color_fx");
+        let p: Project = serde_json::from_value(v).unwrap();
+        assert_eq!(p.color_fx_at(0.0), ColorFx::Filter);
+        // And the lane round-trips.
+        let mut p = Project::default();
+        p.color_fx.set_point(2.0, 0.0);
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.color_fx_at(3.0), ColorFx::DubEcho);
+    }
 
     #[test]
     fn old_volume_automation_becomes_fader_automation() {

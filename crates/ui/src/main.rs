@@ -16,8 +16,8 @@ use std::sync::{Arc, mpsc};
 use eframe::egui::{self, Key, RichText};
 
 use dj_core::{
-    ClipId, CrossfaderCurve, DEFAULT_LOUDNESS_DB, EditError, Editor, EqMode, LaneRange, LaneRef,
-    Oversampling, SourceId, TrackParam,
+    ClipId, ColorFx, CrossfaderCurve, DEFAULT_LOUDNESS_DB, EditError, Editor, EqMode, LaneRange,
+    LaneRef, Oversampling, SourceId, TrackParam,
 };
 use dj_engine::{METER_HZ, Meter, Player, Snapshot, SourceOpener};
 use dj_io::{Analysis, Ffmpeg, IoError, Settings, Waveform};
@@ -670,6 +670,21 @@ impl App {
         );
         ui.add_space(6.0);
 
+        // The effect every channel's Color knob controls, like the DJM's SOUND COLOR FX buttons.
+        // Shows the Color FX lane at the cursor (so it follows automation while playing);
+        // choosing one writes an automation point at the cursor, like the knobs.
+        ui.horizontal(|ui| {
+            ui.label("Color FX");
+            let current = self.editor.project().color_fx_at(self.cursor);
+            for fx in ColorFx::ALL {
+                if ui.selectable_label(current == fx, fx.label()).clicked() && current != fx {
+                    self.editor
+                        .set_lane_point(LaneRef::ColorFx, self.cursor, fx.lane_value());
+                }
+            }
+        });
+        ui.add_space(4.0);
+
         let bands = self.editor.project().eq_mode.bands();
         ui.horizontal(|ui| {
             for t in 0..2 {
@@ -709,7 +724,8 @@ impl App {
     /// A channel's gain (trim) knob. Not automated: one value for the whole mix.
     fn gain_knob(&mut self, ui: &mut egui::Ui, track: usize) {
         let value = self.editor.project().tracks[track].gain_db;
-        let (resp, new) = knob(ui, "Gain", &LaneRange::VOLUME, value, false, false);
+        let fx = self.editor.project().color_fx_at(self.cursor);
+        let (resp, new) = knob(ui, "Gain", &LaneRange::VOLUME, value, false, false, fx);
         let resp = resp.on_hover_text("Channel gain. Not automated: applies to the whole mix.");
         if resp.drag_started() {
             self.editor.begin_gesture();
@@ -753,7 +769,8 @@ impl App {
         let value = range.clamp(self.editor.project().lane(lane).value_at(self.cursor));
         let silver = matches!(lane, LaneRef::Track(_, TrackParam::Filter));
         let eq = matches!(lane, LaneRef::Track(_, TrackParam::Eq(_)));
-        let (resp, new) = knob(ui, label, &range, value, silver, eq);
+        let fx = self.editor.project().color_fx_at(self.cursor);
+        let (resp, new) = knob(ui, label, &range, value, silver, eq, fx);
         self.lane_widget_edit(&resp, lane, new);
     }
 
@@ -1134,6 +1151,6 @@ pub(crate) fn fmt_bpm(b: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-pub(crate) fn fmt_lane_value(range: &LaneRange, v: f64) -> String {
-    widgets::fmt_value(range, v)
+pub(crate) fn fmt_lane_value(range: &LaneRange, v: f64, fx: ColorFx) -> String {
+    widgets::fmt_value(range, v, fx)
 }

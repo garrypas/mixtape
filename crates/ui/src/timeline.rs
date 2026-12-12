@@ -18,6 +18,10 @@ const CLIP_H_MAX: f32 = 170.0;
 const TRACK_LANE_H: f32 = 38.0;
 /// Default (and smallest) height of the crossfader and master lanes.
 const GLOBAL_LANE_H: f32 = 48.0;
+/// Default (and smallest) height of the Color FX lane: room for its 4 steps.
+const COLOR_FX_LANE_H: f32 = 72.0;
+/// Height of the Color FX row when it's folded away.
+const FOLDED_H: f32 = 22.0;
 /// Tallest a lane can be resized to.
 const LANE_H_MAX: f32 = 400.0;
 /// How close to the bottom edge of a lane's header a drag resizes the lane.
@@ -52,6 +56,23 @@ fn param_colour(p: TrackParam) -> Color32 {
         TrackParam::Eq(EqBand::High) => Color32::from_rgb(245, 215, 60),
         TrackParam::Filter => Color32::from_rgb(190, 195, 205),
     }
+}
+
+const COLOR_FX_COLOUR: Color32 = Color32::from_rgb(120, 210, 220);
+
+/// Automation line colour of a lane.
+fn lane_colour(lane: LaneRef) -> Color32 {
+    match lane {
+        LaneRef::Track(_, p) => param_colour(p),
+        LaneRef::Crossfader => Color32::from_rgb(235, 110, 170),
+        LaneRef::MasterVolume => param_colour(TrackParam::Volume),
+        LaneRef::ColorFx => COLOR_FX_COLOUR,
+    }
+}
+
+/// Lanes drawn upside down: crossfader side 1 and the first Color FX option at the top.
+fn top_is_min(range: &LaneRange) -> bool {
+    *range == LaneRange::CROSSFADER || *range == LaneRange::COLOR_FX
 }
 
 const CURSOR_COLOUR: Color32 = Color32::from_rgb(255, 230, 90);
@@ -187,6 +208,7 @@ pub enum Drag {
 fn default_lane_h(lane: LaneRef) -> f32 {
     match lane {
         LaneRef::Track(..) => TRACK_LANE_H,
+        LaneRef::ColorFx => COLOR_FX_LANE_H,
         _ => GLOBAL_LANE_H,
     }
 }
@@ -230,6 +252,10 @@ struct Layout {
     tracks: [TrackRows; 2],
     crossfader: (Rect, Rect),
     master: (Rect, Rect),
+    /// The Color FX row: (lane, header). Like the master row, just a header strip when folded.
+    color_fx: (Rect, Rect),
+    master_open: bool,
+    color_fx_open: bool,
     /// Vertical scroll in use, and the most it can be.
     scroll: f32,
     max_scroll: f32,
@@ -237,6 +263,16 @@ struct Layout {
 
 impl Layout {
     fn new(full: Rect, project: &Project, scroll: f32) -> Layout {
+        let master_open = project.lane_open(LaneRef::MasterVolume);
+        let color_fx_open = project.lane_open(LaneRef::ColorFx);
+        // Height of a folding row: its lane's when open, a header strip when folded.
+        let fold_h = |lane: LaneRef, open: bool| {
+            if open {
+                lane_h(project, lane)
+            } else {
+                FOLDED_H
+            }
+        };
         let area_left = full.left() + HEADER_W;
         let bands = project.eq_mode.bands();
         let params: Vec<TrackParam> = std::iter::once(TrackParam::Volume)
@@ -245,12 +281,16 @@ impl Layout {
             .collect();
         let view_top = full.top() + RULER_H;
         let view_h = full.bottom() - view_top;
+        let master_h = fold_h(LaneRef::MasterVolume, master_open);
+        let fx_h = fold_h(LaneRef::ColorFx, color_fx_open);
         let lanes_h: f32 = (0..2)
             .flat_map(|t| params.iter().map(move |&p| LaneRef::Track(t, p)))
-            .chain([LaneRef::Crossfader, LaneRef::MasterVolume])
+            .chain([LaneRef::Crossfader])
             .map(|l| lane_h(project, l))
-            .sum();
-        let fixed = 4.0 + 2.0 * TRACK_GAP;
+            .sum::<f32>()
+            + master_h
+            + fx_h;
+        let fixed = 8.0 + 2.0 * TRACK_GAP;
         let clip_h = ((view_h - fixed - lanes_h) / 2.0).clamp(CLIP_H_MIN, CLIP_H_MAX);
         let content_h = 2.0 * clip_h + lanes_h + fixed;
         let max_scroll = (content_h - view_h).max(0.0);
@@ -284,8 +324,9 @@ impl Layout {
         });
         let crossfader = row(y, lane_h(project, LaneRef::Crossfader));
         y = crossfader.0.bottom() + 4.0;
-        let master = row(y, lane_h(project, LaneRef::MasterVolume));
-        let bottom = master.0.bottom().min(full.bottom());
+        let master = row(y, master_h);
+        let color_fx = row(master.0.bottom() + 4.0, fx_h);
+        let bottom = color_fx.0.bottom().min(full.bottom());
         Layout {
             full,
             area: Rect::from_min_max(
@@ -307,6 +348,9 @@ impl Layout {
             tracks,
             crossfader,
             master,
+            color_fx,
+            master_open,
+            color_fx_open,
             scroll,
             max_scroll,
         }
@@ -331,7 +375,12 @@ impl Layout {
             })
             .collect();
         out.push((LaneRef::Crossfader, self.crossfader.0, self.crossfader.1));
-        out.push((LaneRef::MasterVolume, self.master.0, self.master.1));
+        if self.master_open {
+            out.push((LaneRef::MasterVolume, self.master.0, self.master.1));
+        }
+        if self.color_fx_open {
+            out.push((LaneRef::ColorFx, self.color_fx.0, self.color_fx.1));
+        }
         out
     }
 
@@ -379,8 +428,8 @@ const LANE_PAD: f32 = 6.0;
 fn value_to_y(range: &LaneRange, v: f64, rect: Rect) -> f32 {
     // Values outside the range (EQ points beyond the current EQ settings) sit on its edge.
     let mut f = ((range.clamp(v) - range.min) / (range.max - range.min)) as f32;
-    if *range == LaneRange::CROSSFADER {
-        f = 1.0 - f; // Track 1 (−1) at the top.
+    if top_is_min(range) {
+        f = 1.0 - f; // Track 1 (−1) / the first option at the top.
     }
     rect.bottom() - LANE_PAD - f * (rect.height() - 2.0 * LANE_PAD)
 }
@@ -388,7 +437,7 @@ fn value_to_y(range: &LaneRange, v: f64, rect: Rect) -> f32 {
 fn y_to_value(range: &LaneRange, y: f32, rect: Rect) -> f64 {
     let mut f =
         ((rect.bottom() - LANE_PAD - y) / (rect.height() - 2.0 * LANE_PAD)).clamp(0.0, 1.0) as f64;
-    if *range == LaneRange::CROSSFADER {
+    if top_is_min(range) {
         f = 1.0 - f;
     }
     range.min + f * (range.max - range.min)
@@ -580,20 +629,94 @@ impl App {
                 );
             }
         }
-        for (rect, name) in [
-            (l.crossfader.1, "Crossfader"),
-            (l.master.1, "Master volume"),
-        ] {
-            painter.rect_filled(rect, 4.0, Color32::from_gray(32));
+        let rect = l.crossfader.1;
+        painter.rect_filled(rect, 4.0, Color32::from_gray(32));
+        painter.text(
+            rect.left_center() + Vec2::new(10.0, 0.0),
+            Align2::LEFT_CENTER,
+            "Crossfader",
+            FontId::proportional(13.0),
+            ui.visuals().text_color(),
+        );
+        self.fold_header(
+            ui,
+            l,
+            &painter,
+            LaneRef::MasterVolume,
+            "Master volume",
+            l.master.1,
+            l.master_open,
+        );
+        self.fold_header(
+            ui,
+            l,
+            &painter,
+            LaneRef::ColorFx,
+            "Color FX",
+            l.color_fx.1,
+            l.color_fx_open,
+        );
+        self.lane_resize_handles(ui, l);
+    }
+
+    /// The header of a folding row (master volume, Color FX): an accordion that shows or
+    /// hides its automation lane. Whether it's open is saved with the project.
+    #[allow(clippy::too_many_arguments)]
+    fn fold_header(
+        &mut self,
+        ui: &mut Ui,
+        l: &Layout,
+        painter: &egui::Painter,
+        lane: LaneRef,
+        name: &str,
+        header: Rect,
+        open: bool,
+    ) {
+        painter.rect_filled(header, 4.0, Color32::from_gray(32));
+        // The top strip toggles (below it, the lane's bottom edge resizes it).
+        let toggle = Rect::from_min_size(header.min, Vec2::new(header.width(), FOLDED_H))
+            .intersect(l.header_body);
+        let resp = toggle.is_positive().then(|| {
+            ui.interact(toggle, ui.scope_id().with(("fold", lane)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if open {
+                    format!("Hide the {name} automation lane")
+                } else {
+                    format!("Show the {name} automation lane")
+                })
+        });
+        let text_colour = if resp.as_ref().is_some_and(|r| r.hovered()) {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().text_color()
+        };
+        let arrow = if open { "⏷" } else { "⏵" };
+        painter.text(
+            Pos2::new(header.left() + 10.0, header.top() + FOLDED_H / 2.0),
+            Align2::LEFT_CENTER,
+            format!("{arrow} {name}"),
+            FontId::proportional(13.0),
+            text_colour,
+        );
+        if !open {
+            // Folded: the value at the cursor, so it's clear what's in use.
+            let p = self.editor.project();
+            let range = self.lane_range(lane);
+            let v = range.clamp(p.lane(lane).value_at(self.cursor));
             painter.text(
-                rect.left_center() + Vec2::new(10.0, 0.0),
-                Align2::LEFT_CENTER,
-                name,
-                FontId::proportional(13.0),
-                ui.visuals().text_color(),
+                Pos2::new(header.right() - 8.0, header.top() + FOLDED_H / 2.0),
+                Align2::RIGHT_CENTER,
+                fmt_lane_value(&range, v, p.color_fx_at(self.cursor)),
+                FontId::proportional(11.0),
+                lane_colour(lane),
             );
         }
-        self.lane_resize_handles(ui, l);
+        if resp.is_some_and(|r| r.clicked()) {
+            self.editor.set_lane_open(lane, !open);
+            if self.lane_sel.is_some_and(|s| s.lane == lane) {
+                self.lane_sel = None;
+            }
+        }
     }
 
     /// Drag the bottom edge of a lane's header to change the lane's height (no smaller than
@@ -1202,7 +1325,16 @@ impl App {
         }
         // Tinted slightly so the crossfader lane stands apart from the others.
         painter.rect_filled(l.crossfader.0, 0.0, Color32::from_rgb(27, 20, 25));
-        painter.rect_filled(l.master.0, 0.0, Color32::from_gray(20));
+        painter.rect_filled(
+            l.master.0,
+            0.0,
+            Color32::from_gray(if l.master_open { 20 } else { 26 }),
+        );
+        painter.rect_filled(
+            l.color_fx.0,
+            0.0,
+            Color32::from_gray(if l.color_fx_open { 20 } else { 26 }),
+        );
 
         self.paint_ruler(&area_painter, l);
 
@@ -1655,11 +1787,7 @@ impl App {
         let ln = p.lane(lane);
         let range = self.lane_range(lane);
         let left = painter.clip_rect().left();
-        let colour = match lane {
-            LaneRef::Track(_, p) => param_colour(p),
-            LaneRef::Crossfader => Color32::from_rgb(235, 110, 170),
-            LaneRef::MasterVolume => param_colour(TrackParam::Volume),
-        };
+        let colour = lane_colour(lane);
 
         // Zero line (the snap point).
         if range.snap_zero {
@@ -1669,12 +1797,35 @@ impl App {
                 Stroke::new(1.0, Color32::from_gray(55)),
             );
         }
-        let (top_label, bottom_label) = if range == LaneRange::CROSSFADER {
+        // The Color knob's values are described for the effect in use at the cursor.
+        let fx = p.color_fx_at(self.cursor);
+        if range.stepped {
+            // A faint line and a name for every step.
+            let mut v = range.min;
+            while v <= range.max {
+                let y = value_to_y(&range, v, rect);
+                painter.line_segment(
+                    [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                    Stroke::new(1.0, Color32::from_gray(38)),
+                );
+                painter.text(
+                    Pos2::new(rect.right() - 4.0, y),
+                    Align2::RIGHT_CENTER,
+                    fmt_lane_value(&range, v, fx),
+                    FontId::monospace(9.0),
+                    Color32::from_gray(110),
+                );
+                v += 1.0;
+            }
+        }
+        let (top_label, bottom_label) = if range.stepped {
+            (String::new(), String::new())
+        } else if range == LaneRange::CROSSFADER {
             ("1".to_string(), "2".to_string())
         } else {
             (
-                fmt_lane_value(&range, range.max),
-                fmt_lane_value(&range, range.min),
+                fmt_lane_value(&range, range.max, fx),
+                fmt_lane_value(&range, range.min, fx),
             )
         };
         painter.text(
@@ -1701,11 +1852,20 @@ impl App {
         )];
         for pt in &ln.points {
             if pt.time > t_start && pt.time < t_end {
-                pts.push(Pos2::new(
-                    self.view.x(left, pt.time),
-                    value_to_y(&range, pt.value, rect),
-                ));
+                let x = self.view.x(left, pt.time);
+                // Stepped lanes hold each value until the next point, then jump.
+                if range.stepped
+                    && let Some(prev) = pts.last().copied()
+                {
+                    pts.push(Pos2::new(x, prev.y));
+                }
+                pts.push(Pos2::new(x, value_to_y(&range, pt.value, rect)));
             }
+        }
+        if range.stepped
+            && let Some(prev) = pts.last().copied()
+        {
+            pts.push(Pos2::new(rect.right(), prev.y));
         }
         pts.push(Pos2::new(
             rect.right(),
@@ -1754,7 +1914,7 @@ impl App {
                 Align2::LEFT_BOTTOM,
                 format!(
                     "{} @ {}",
-                    fmt_lane_value(&range, pt.value),
+                    fmt_lane_value(&range, pt.value, p.color_fx_at(pt.time)),
                     fmt_time(pt.time)
                 ),
                 FontId::monospace(10.0),

@@ -124,6 +124,8 @@ mod tests {
         let c = e.add_clip(1, s, 3.0).unwrap();
         e.set_bpm_override(c, Some(62.0)).unwrap();
         e.set_lane_point(LaneRef::Crossfader, 4.0, 0.25);
+        e.set_lane_open(LaneRef::ColorFx, true);
+        e.set_lane_height(LaneRef::ColorFx, 120.0);
         let path = dir.join("mix.djmix");
         save_project(&path, e.project(), e.sources().values()).unwrap();
         let (p, src) = load_project(&path).unwrap();

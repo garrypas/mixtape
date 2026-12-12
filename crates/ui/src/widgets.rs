@@ -2,7 +2,8 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
-use dj_core::LaneRange;
+use dj_core::mixer::{PassKind, channel_filter, noise_filter};
+use dj_core::{ColorFx, LaneRange};
 use dj_engine::{METER_MIN_DB, Meter};
 
 /// Format a dB value for display, showing −∞ for silence.
@@ -16,29 +17,69 @@ pub fn fmt_db(range: &LaneRange, v: f64) -> String {
     }
 }
 
-/// Text for a lane value: dB, crossfader position, or filter cutoff.
-pub fn fmt_value(range: &LaneRange, v: f64) -> String {
+/// Text for a lane value: dB, crossfader position, fader position, or the Color knob
+/// (described for the effect `fx` it controls).
+pub fn fmt_value(range: &LaneRange, v: f64, fx: ColorFx) -> String {
     if *range == LaneRange::CROSSFADER {
         format!("{v:+.2}")
     } else if *range == LaneRange::FADER {
         format!("{v:.1}")
+    } else if *range == LaneRange::COLOR_FX {
+        ColorFx::from_lane(v).label().to_string()
     } else if *range == LaneRange::FILTER {
-        match dj_core::mixer::channel_filter(v) {
-            None => "Off".into(),
-            Some((kind, f)) => {
-                let k = match kind {
-                    dj_core::mixer::PassKind::LowPass => "LP",
-                    dj_core::mixer::PassKind::HighPass => "HP",
-                };
-                if f >= 1000.0 {
-                    format!("{k} {:.1}k", f / 1000.0)
-                } else {
-                    format!("{k} {f:.0}")
-                }
-            }
-        }
+        fmt_color(v, fx)
     } else {
         fmt_db(range, v)
+    }
+}
+
+/// The Color knob's value for effect `fx`: a cutoff for Filter and Noise, otherwise which
+/// side it's on and how far it's turned.
+fn fmt_color(v: f64, fx: ColorFx) -> String {
+    let pass = |p: Option<(PassKind, f64)>| match p {
+        None => "Off".to_string(),
+        Some((kind, f)) => {
+            let k = match kind {
+                PassKind::LowPass => "LP",
+                PassKind::HighPass => "HP",
+            };
+            if f >= 1000.0 {
+                format!("{k} {:.1}k", f / 1000.0)
+            } else {
+                format!("{k} {f:.0}")
+            }
+        }
+    };
+    let sided = |left: &str, right: &str| {
+        if v == 0.0 {
+            "Off".to_string()
+        } else {
+            format!("{} {:.0}%", if v < 0.0 { left } else { right }, v.abs())
+        }
+    };
+    match fx {
+        ColorFx::Filter => pass(channel_filter(v)),
+        ColorFx::Noise => pass(noise_filter(v)),
+        ColorFx::DubEcho => sided("Mid", "High"),
+        ColorFx::Sweep => sided("Gate", "Band"),
+    }
+}
+
+/// What turning the Color knob does for effect `fx`.
+fn color_help(fx: ColorFx) -> &'static str {
+    match fx {
+        ColorFx::Filter => "Filter. Left: low-pass, right: high-pass, centre: off.",
+        ColorFx::DubEcho => {
+            "Dub Echo. Left: echoes the mid range, right: the high range. Further = more echo. \
+             The repeats fade out after the knob returns to the centre."
+        }
+        ColorFx::Sweep => {
+            "Sweep. Left: gate, tightening the sound. Right: band-pass, narrowing as you turn."
+        }
+        ColorFx::Noise => {
+            "Noise. Mixes in white noise, low-passed (left) or high-passed (right); \
+             it gets louder as you turn."
+        }
     }
 }
 
@@ -61,6 +102,7 @@ pub fn knob(
     value: f64,
     silver: bool,
     centre_zero: bool,
+    fx: ColorFx,
 ) -> (Response, Option<f64>) {
     let size = Vec2::new(KNOB_W, KNOB_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -192,14 +234,17 @@ pub fn knob(
     painter.text(
         Pos2::new(rect.center().x, rect.bottom()),
         Align2::CENTER_BOTTOM,
-        fmt_value(range, shown),
+        fmt_value(range, shown, fx),
         FontId::monospace(10.0),
         ui.visuals().text_color(),
     );
     let resp = resp.on_hover_text(if *range == LaneRange::FILTER {
-        "Left: low-pass, right: high-pass, centre: off.\nDrag up/down (Shift = fine). Double-click for off."
+        format!(
+            "{}\nDrag up/down (Shift = fine). Double-click for off.",
+            color_help(fx)
+        )
     } else {
-        "Drag up/down (Shift = fine). Double-click for 0 dB."
+        "Drag up/down (Shift = fine). Double-click for 0 dB.".to_string()
     });
     (resp, new)
 }

@@ -23,6 +23,23 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Added in this round
 
+**Folding master lane (2026-12-12)**
+- The master volume lane folds away like the Color FX one (folded by default, showing the volume at the cursor).
+- Which folding rows are open is saved in the project (`open_lanes`), like lane heights: not an undo step, and projects without it open with both folded.
+
+**Color FX automation (2026-12-12)**
+- The Color lane is always called "Color", whatever the effect.
+- New "Color FX" row under the master lane, folded by default like an accordion (click ⏵ to open; folded, it shows the effect at the cursor). Its lane is stepped: points snap to Dub Echo, Sweep, Noise or Filter (top to bottom, equally spaced) and hold until the next point. Resizable like the other lanes.
+- The mixer's Color FX buttons show the effect at the cursor (following the automation during playback); clicking one writes a point at the cursor. The engine switches effect per render block (an echo tail stops when the effect changes).
+- Projects saved with the earlier single Color FX choice load it as a point at 0:00.
+
+**Color FX (2026-12-12)**
+- The Mixer tab has a "Color FX" selector: Dub Echo, Sweep, Noise, Filter (default). One choice for all channels, as on the DJM-750MK2 (now automatable, see above). The Color knob's value text and tooltip follow the selected effect.
+- Dub Echo: mid-range (left) or high-range (right) echo, ½ beat at the playing clip's tempo, 0.6 feedback filtered on every pass; the tail fades out after the knob is centred.
+- Sweep: gate (left, a downward expander up to 4:1) or a band-pass around 1 kHz that narrows from wide open to ½ octave (right).
+- Noise: white noise (repeatable) mixed in, low-passed (left) or high-passed (right), fading in up to −20 dBFS RMS.
+- The behaviour is from the DJM-750MK2 manual; every number is an estimate (Pioneer publishes none). PARAMETER isn't modelled. Details and sources in the `dj-mixer-eq` skill. Not yet listened to.
+
 **Channel gain and volume fader, inspector tabs, resizable lanes (2026-12-12)**
 - Each channel's old "Volume" knob is now **Gain** (−∞ to +9 dB). It isn't automated: one value per channel for the whole mix, undoable, and it has no lane.
 - Each channel has a **Volume** fader (vertical slider, 0–10) under the Filter knob, automatable with its own lane. 10 is unity, 0 is silent; gain follows the square of the travel (5 ≈ −12 dB).

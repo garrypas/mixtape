@@ -189,6 +189,7 @@ impl Editor {
         self.end_gesture();
         if let Some(mut p) = self.undo.pop() {
             p.lane_heights = self.project.lane_heights.clone();
+            p.open_lanes = self.project.open_lanes.clone();
             self.redo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
         }
@@ -198,6 +199,7 @@ impl Editor {
         self.end_gesture();
         if let Some(mut p) = self.redo.pop() {
             p.lane_heights = self.project.lane_heights.clone();
+            p.open_lanes = self.project.open_lanes.clone();
             self.undo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
         }
@@ -475,6 +477,19 @@ impl Editor {
         }
     }
 
+    /// Fold or unfold a lane's row. A view setting: saved with the project, but not an undo
+    /// step.
+    pub fn set_lane_open(&mut self, lane: LaneRef, open: bool) {
+        if self.project.lane_open(lane) != open {
+            if open {
+                self.project.open_lanes.push(lane);
+            } else {
+                self.project.open_lanes.retain(|l| *l != lane);
+            }
+            self.revision += 1;
+        }
+    }
+
     // ---- Automation ----
 
     /// Insert a point (or update the one at `time`). Returns its index.
@@ -575,7 +590,9 @@ mod tests {
         let mut e = Editor::new();
         e.set_gain(0, -3.0);
         e.set_lane_height(LaneRef::Crossfader, 90.0);
+        e.set_lane_open(LaneRef::MasterVolume, true);
         e.undo();
+        assert!(e.project().lane_open(LaneRef::MasterVolume));
         assert_eq!(e.project().tracks[0].gain_db, 0.0);
         assert_eq!(
             e.project().lane_heights.get(LaneRef::Crossfader),

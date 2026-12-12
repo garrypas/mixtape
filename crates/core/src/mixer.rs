@@ -303,6 +303,105 @@ impl CrossfaderCurve {
     }
 }
 
+/// Which effect every channel's Color knob controls, like the SOUND COLOR FX buttons on a
+/// Pioneer DJM-750MK2 (one choice for all channels). Centre of the knob is always off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ColorFx {
+    /// Echo of the mid range (left) or high range (right), repeating and fading.
+    DubEcho,
+    /// Gate (left) or a band-pass that narrows (right).
+    Sweep,
+    /// Filtered white noise mixed in: low-pass (left) or high-pass (right).
+    Noise,
+    /// Low-pass (left) or high-pass (right) on the channel.
+    #[default]
+    Filter,
+}
+
+impl ColorFx {
+    pub const ALL: [ColorFx; 4] = [
+        ColorFx::DubEcho,
+        ColorFx::Sweep,
+        ColorFx::Noise,
+        ColorFx::Filter,
+    ];
+
+    /// The effect a value of the Color FX lane ([`crate::LaneRange::COLOR_FX`]) selects.
+    pub fn from_lane(v: f64) -> ColorFx {
+        ColorFx::ALL[(v.round().clamp(0.0, 3.0)) as usize]
+    }
+
+    /// The Color FX lane value that selects this effect.
+    pub fn lane_value(self) -> f64 {
+        ColorFx::ALL.iter().position(|f| *f == self).unwrap() as f64
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorFx::DubEcho => "Dub Echo",
+            ColorFx::Sweep => "Sweep",
+            ColorFx::Noise => "Noise",
+            ColorFx::Filter => "Filter",
+        }
+    }
+}
+
+/// Settings of the Color effects other than Filter. Pioneer publishes none of these numbers:
+/// they're estimates (see the `dj-mixer-eq` skill). The DJM's PARAMETER knob isn't modelled;
+/// these are its centre position.
+pub mod color {
+    /// Dub Echo: delay time as a fraction of a beat of the playing clip's tempo.
+    pub const ECHO_BEATS: f64 = 0.5;
+    /// Tempo used when no clip is playing or its tempo is unknown.
+    pub const ECHO_FALLBACK_BPM: f64 = 120.0;
+    /// Share of each repeat fed back into the delay (PARAMETER: more feedback to the right).
+    pub const ECHO_FEEDBACK: f64 = 0.6;
+    /// Turned left, only the mid range is echoed: a band-pass around this frequency.
+    pub const ECHO_MID_HZ: f64 = 1_000.0;
+    /// Turned right, only the high range is echoed: a high-pass at this frequency.
+    pub const ECHO_HIGH_HZ: f64 = 3_000.0;
+
+    /// Sweep, turned right: band-pass centre (set by PARAMETER on the DJM).
+    pub const SWEEP_CENTRE_HZ: f64 = 1_000.0;
+    /// Band-pass width in octaves just right of centre (wide open) and fully right.
+    pub const SWEEP_WIDEST_OCT: f64 = 10.0;
+    pub const SWEEP_NARROWEST_OCT: f64 = 0.5;
+    /// Sweep, turned left: gate, a downward expander against the recent peak. Fully left it's
+    /// 4:1: sound 10 dB below the peak is pushed down a further 30 dB.
+    pub const GATE_MAX_RATIO: f64 = 4.0;
+
+    /// Noise level (RMS dBFS) with the knob fully turned; it fades in as the knob turns.
+    pub const NOISE_DB: f64 = -20.0;
+    /// Noise low-pass cutoff just left of centre and fully left.
+    pub const NOISE_LP_OPEN: f64 = 20_000.0;
+    pub const NOISE_LP_CLOSED: f64 = 150.0;
+    /// Noise high-pass cutoff just right of centre and fully right.
+    pub const NOISE_HP_OPEN: f64 = 20.0;
+    pub const NOISE_HP_CLOSED: f64 = 12_000.0;
+}
+
+/// Sweep, turned right (`amount` 0..=1): the band-pass's lower and upper edges (Hz).
+pub fn sweep_band(amount: f64) -> (f64, f64) {
+    let a = amount.clamp(0.0, 1.0);
+    let oct = color::SWEEP_WIDEST_OCT + (color::SWEEP_NARROWEST_OCT - color::SWEEP_WIDEST_OCT) * a;
+    let half = 2f64.powf(oct / 2.0);
+    (color::SWEEP_CENTRE_HZ / half, color::SWEEP_CENTRE_HZ * half)
+}
+
+/// Noise: the filter on the noise for a knob value in percent (−100..=100), `None` at 0.
+pub fn noise_filter(knob: f64) -> Option<(PassKind, f64)> {
+    let x = (knob / 100.0).clamp(-1.0, 1.0);
+    if x == 0.0 {
+        None
+    } else if x < 0.0 {
+        let f = color::NOISE_LP_OPEN * (color::NOISE_LP_CLOSED / color::NOISE_LP_OPEN).powf(-x);
+        Some((PassKind::LowPass, f))
+    } else {
+        let f = color::NOISE_HP_OPEN * (color::NOISE_HP_CLOSED / color::NOISE_HP_OPEN).powf(x);
+        Some((PassKind::HighPass, f))
+    }
+}
+
 /// Which way the channel filter is cutting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassKind {
@@ -380,6 +479,15 @@ mod tests {
             let (a, b) = c.gains(1.0);
             assert!(a.abs() < 1e-9 && (b - 1.0).abs() < 1e-9, "{c:?}");
         }
+    }
+
+    #[test]
+    fn sweep_band_narrows_around_the_centre() {
+        let (lo, hi) = sweep_band(0.0);
+        assert!(lo < 40.0 && hi > 20_000.0);
+        let (lo, hi) = sweep_band(1.0);
+        assert!(((hi / lo).log2() - color::SWEEP_NARROWEST_OCT).abs() < 1e-9);
+        assert!(((lo * hi).sqrt() - color::SWEEP_CENTRE_HZ).abs() < 1e-6);
     }
 
     #[test]

@@ -9,7 +9,7 @@ pub mod project;
 
 pub use automation::{AutoPoint, Lane, LaneRange};
 pub use editor::{EditError, Editor};
-pub use mixer::{BandSettings, CrossfaderCurve, EqBand, EqMode, EqSettings, ShelfSlope};
+pub use mixer::{BandSettings, ColorFx, CrossfaderCurve, EqBand, EqMode, EqSettings, ShelfSlope};
 pub use project::{
     Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneHeights, LaneRef, Oversampling,
     Project, Source, SourceId, Track, TrackParam,

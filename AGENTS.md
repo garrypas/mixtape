@@ -39,7 +39,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
 - Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS).
-- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then gain (trim), volume fader and crossfader gain. Then master volume.
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then master volume.
 - Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
@@ -58,6 +58,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Clips on different tracks are expected to overlap in time; this is how tracks are mixed.
 - Clips are displayed as waveforms, as in Audacity.
 - Automation lanes can be made taller (never shorter than their default) by dragging the bottom edge of their header, for more precision. Lane heights are saved in the project file but aren't undo steps. When the rows don't fit, they scroll vertically below the ruler.
+- The master volume and Color FX lanes are in rows that fold away like an accordion (folded by default; folded, they show the value at the cursor). Which rows are open is saved in the project file but isn't an undo step; projects without it open with both folded.
 - The timeline can be zoomed in and out, as in Audacity, so clips can be positioned very precisely. There is no snapping to beats.
 - Undo and redo are supported for all edits.
 
@@ -107,7 +108,8 @@ MP3, FLAC, WAV, AIFF, M4A.
   - Crossfader (track 1 ↔ track 2)
   - Volume fader, per track (0–10)
   - EQ bands, per track
-  - Filter knob, per channel
+  - Color knob, per channel (controls the selected Color FX)
+  - Color FX selection (one of 4 effects, for all channels)
   - Master output volume
 - Each channel also has a **Gain** knob (−∞ dB to +9 dB). It is not automatable and has no lane: one value per channel for the whole mix.
 - Each channel's **Volume** is a fader (slider) from 0 (silent) to 10 (unity), like a mixer's channel fader.
@@ -136,7 +138,14 @@ MP3, FLAC, WAV, AIFF, M4A.
 
 - One filter knob per channel, like the Filter on a Pioneer DJM: centre (0) is off, turning left is a low-pass, turning right is a high-pass. It snaps to the centre like the other knobs.
 - The knob is silver, as on the Pioneer.
-- On the mixer the knob is labelled "Color"; its automation lane is labelled "Filter".
+- The knob and its automation lane are both labelled "Color", whichever effect is selected.
+
+### Color FX
+
+- The Color knob controls one of four effects, chosen for the whole project (all channels) like the SOUND COLOR FX buttons on a Pioneer DJM-750MK2: **Dub Echo**, **Sweep**, **Noise** and **Filter** (default). Each behaves as on the DJM-750MK2 (see the `dj-mixer-eq` skill). Centre is always off.
+- The DJM's PARAMETER knob isn't modelled; each effect uses a fixed setting.
+- The selection is automatable. Its lane is under the master lane, in a folding row (see Timeline). The lane is stepped: points snap to one of the 4 effects, Dub Echo at the top to Filter at the bottom, equally spaced, and each holds until the next point.
+- The mixer's Color FX buttons highlight the effect at the cursor, so they follow the automation while playing. Choosing one writes a point at the cursor, like turning a knob.
 - Slope and resonance follow the Pioneer as closely as is known (see the `dj-mixer-eq` skill).
 
 ### Crossfader curve
@@ -194,7 +203,7 @@ Store reusable domain knowledge (e.g. EQ band frequencies for the Allen & Heath 
 Current skills:
 
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
-- `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the Pioneer-style filter knob, with sources and confidence.
+- `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the DJM-750MK2 Color FX (Dub Echo, Sweep, Noise, Filter), with sources and confidence.
 
 ## Open questions
 

@@ -18,6 +18,10 @@ pub struct LaneRange {
     pub default: f64,
     /// Values within the snap tolerance of 0 snap to exactly 0 (the "centre notch").
     pub snap_zero: bool,
+    /// Only whole numbers between `min` and `max`, and each value holds until the next point
+    /// (no ramp between points). Missing in lanes saved before it existed.
+    #[serde(default)]
+    pub stepped: bool,
 }
 
 impl LaneRange {
@@ -27,6 +31,7 @@ impl LaneRange {
         max: 9.0,
         default: 0.0,
         snap_zero: true,
+        stepped: false,
     };
     /// Channel volume fader: 0 (silent) to 10 (unity), like a mixer's channel fader
     /// (see [`crate::mixer::fader_gain`]).
@@ -35,6 +40,7 @@ impl LaneRange {
         max: 10.0,
         default: 10.0,
         snap_zero: false,
+        stepped: false,
     };
     /// EQ band gain, in dB: the widest range the EQ settings allow. The range in use comes
     /// from the settings (see [`crate::mixer::EqSettings::range`]).
@@ -43,6 +49,7 @@ impl LaneRange {
         max: crate::mixer::EQ_MAX_BOOST_DB,
         default: 0.0,
         snap_zero: true,
+        stepped: false,
     };
     /// Crossfader position: −1 = track 1 only, +1 = track 2 only.
     pub const CROSSFADER: LaneRange = LaneRange {
@@ -50,6 +57,7 @@ impl LaneRange {
         max: 1.0,
         default: 0.0,
         snap_zero: true,
+        stepped: false,
     };
 
     /// Channel filter knob, in percent: 0 = off, negative = low-pass, positive = high-pass
@@ -59,10 +67,23 @@ impl LaneRange {
         max: 100.0,
         default: 0.0,
         snap_zero: true,
+        stepped: false,
     };
 
+    /// The Color FX selection: 0..=3 index into [`crate::mixer::ColorFx::ALL`]
+    /// (Dub Echo, Sweep, Noise, Filter). Defaults to Filter.
+    pub const COLOR_FX: LaneRange = LaneRange {
+        min: 0.0,
+        max: 3.0,
+        default: 3.0,
+        snap_zero: false,
+        stepped: true,
+    };
+
+    /// Clamp into the range; stepped lanes also round to the nearest step.
     pub fn clamp(&self, v: f64) -> f64 {
-        v.clamp(self.min, self.max)
+        let v = v.clamp(self.min, self.max);
+        if self.stepped { v.round() } else { v }
     }
 
     /// Clamp, then snap to 0 if within `tolerance` of it (and the lane snaps).
@@ -107,6 +128,9 @@ impl Lane {
             _ => {
                 let i = pts.partition_point(|p| p.time <= time);
                 let (a, b) = (pts[i - 1], pts[i]);
+                if self.range.stepped {
+                    return a.value;
+                }
                 let f = (time - a.time) / (b.time - a.time);
                 a.value + (b.value - a.value) * f
             }
@@ -199,6 +223,20 @@ mod tests {
         assert_eq!(l.value_at(0.0), -10.0);
         assert_eq!(l.value_at(2.0), 0.0);
         assert_eq!(l.value_at(9.0), 10.0);
+    }
+
+    #[test]
+    fn stepped_lanes_hold_and_round() {
+        let mut l = Lane::new(LaneRange::COLOR_FX);
+        assert_eq!(l.value_at(5.0), 3.0);
+        l.set_point(1.0, 0.4);
+        l.set_point(3.0, 1.6);
+        assert_eq!(l.points[0].value, 0.0);
+        assert_eq!(l.points[1].value, 2.0);
+        assert_eq!(l.value_at(0.0), 0.0);
+        assert_eq!(l.value_at(2.9), 0.0);
+        assert_eq!(l.value_at(3.0), 2.0);
+        assert_eq!(l.value_at(9.0), 2.0);
     }
 
     #[test]
