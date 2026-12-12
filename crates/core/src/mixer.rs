@@ -347,6 +347,18 @@ pub fn db_to_gain(db: f64, silence_db: f64) -> f64 {
     }
 }
 
+/// Linear gain of a channel fader at `pos` (0..=10): 10 is unity, 0 is silent, and the
+/// gain follows the square of the travel (5 is about −12 dB), like an audio-taper fader.
+pub fn fader_gain(pos: f64) -> f64 {
+    let f = (pos / 10.0).clamp(0.0, 1.0);
+    f * f
+}
+
+/// The fader position (0..=10) that gives linear `gain`; gains above unity give 10.
+pub fn fader_pos(gain: f64) -> f64 {
+    10.0 * gain.clamp(0.0, 1.0).sqrt()
+}
+
 /// Linear gain to dB (−∞ for 0).
 pub fn gain_to_db(gain: f64) -> f64 {
     if gain <= 0.0 {
@@ -368,6 +380,14 @@ mod tests {
             let (a, b) = c.gains(1.0);
             assert!(a.abs() < 1e-9 && (b - 1.0).abs() < 1e-9, "{c:?}");
         }
+    }
+
+    #[test]
+    fn fader_taper() {
+        assert_eq!(fader_gain(10.0), 1.0);
+        assert_eq!(fader_gain(0.0), 0.0);
+        assert!((gain_to_db(fader_gain(5.0)) + 12.04).abs() < 0.01);
+        assert!((fader_pos(fader_gain(3.3)) - 3.3).abs() < 1e-9);
     }
 
     #[test]

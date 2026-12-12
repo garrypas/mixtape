@@ -23,6 +23,15 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Added in this round
 
+**Channel gain and volume fader, inspector tabs, resizable lanes (2026-12-12)**
+- Each channel's old "Volume" knob is now **Gain** (−∞ to +9 dB). It isn't automated: one value per channel for the whole mix, undoable, and it has no lane.
+- Each channel has a **Volume** fader (vertical slider, 0–10) under the Filter knob, automatable with its own lane. 10 is unity, 0 is silent; gain follows the square of the travel (5 ≈ −12 dB).
+- Projects saved before this keep their volume automation: the dB points become fader points (boosts above 0 dB are capped at 10), and gain starts at 0 dB.
+- The right-hand panel has **Mixer** and **Clip** tabs. It doesn't switch tabs by itself when a clip is selected.
+- Automation lanes can be made taller by dragging the bottom edge of their header (double-click it to reset). The default height is the minimum. Heights are saved in the project, and undo leaves them alone.
+- When the rows don't fit, the area below the ruler scrolls vertically (scroll wheel, with a scrollbar indicator); horizontal scrolling or Shift + wheel scrolls the timeline. The old "one lane per track, chosen from a menu" mode for short windows is gone, since the rows can now scroll.
+- The crossfader lane has a faint pink tint; automation points are drawn smaller; lanes snap to 0 dB / centre within 3 px instead of 5.
+
 **Multi-clip selection (2026-12-12)**
 - Dragging in a clip row now draws a selection rectangle (previously it moved the cursor). It selects clips on both tracks it touches. Shift-click toggles a clip in the selection; Shift-drag adds to it.
 - Dragging a selected clip's title bar moves the whole selection, keeping their spacing, with a ghost and beat-grid overlay per clip. One undo step; refused if any clip would overlap. The group changes track only if all clips stay on a track (so a selection spanning both tracks moves in time only).
@@ -37,7 +46,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 **Loudness matching**
 - Each file's RMS level (whole file, all channels, dBFS) is measured during import analysis and stored on the source.
-- Each clip plays at a target loudness, −16 dB RMS by default, by applying gain before the mixer. It's transparent: volume automation at 0 dB means "at this loudness".
+- Each clip plays at a target loudness, −16 dB RMS by default, by applying gain before the mixer. It's transparent: gain at 0 dB with the fader at 10 means "at this loudness".
 - The clip inspector's Tempo section has a Loudness field (−60 to 0 dB RMS) with Reset. Hovering it shows the file's own level (e.g. "RMS: -8.2 dB"). Undoable; splits keep the setting.
 
 **Playback**

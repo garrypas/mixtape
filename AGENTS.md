@@ -39,7 +39,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
 - Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS).
-- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then volume and crossfader gain. Then master volume.
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then gain (trim), volume fader and crossfader gain. Then master volume.
 - Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
@@ -57,6 +57,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Clips on the same track must not overlap. If a drop (new file or moved clip) would overlap an existing clip on the target track, the drop is not allowed.
 - Clips on different tracks are expected to overlap in time; this is how tracks are mixed.
 - Clips are displayed as waveforms, as in Audacity.
+- Automation lanes can be made taller (never shorter than their default) by dragging the bottom edge of their header, for more precision. Lane heights are saved in the project file but aren't undo steps. When the rows don't fit, they scroll vertically below the ruler.
 - The timeline can be zoomed in and out, as in Audacity, so clips can be positioned very precisely. There is no snapping to beats.
 - Undo and redo are supported for all edits.
 
@@ -90,8 +91,9 @@ MP3, FLAC, WAV, AIFF, M4A.
 ## Loudness
 
 - Each file's loudness (RMS dBFS over the whole file) is measured on import.
-- By default each clip is played at −16 dB RMS, so all tracks have roughly equal loudness. This gain is transparent: to the user the clip is playing at full volume, and volume automation is relative to it.
-- The loudness can be changed per clip in the same inspector panel as the BPM. Hovering the field shows the file's own loudness, e.g. "RMS: -8 dB".
+- By default each clip is played at −16 dB RMS, so all tracks have roughly equal loudness. This gain is transparent: to the user the clip is playing at full volume, and gain and volume are relative to it.
+- The loudness can be changed per clip in the same inspector panel as the BPM.
+- The right-hand panel has two tabs: **Mixer** (knobs, faders, meter, crossfader) and **Clip** (the selected clip's settings). Hovering the field shows the file's own loudness, e.g. "RMS: -8 dB".
 
 ## Mixer and automation
 
@@ -103,13 +105,15 @@ MP3, FLAC, WAV, AIFF, M4A.
   - Delete/Backspace removes the selected points as one undo step.
 - Automatable parameters:
   - Crossfader (track 1 ↔ track 2)
-  - Volume, per track
+  - Volume fader, per track (0–10)
   - EQ bands, per track
   - Filter knob, per channel
   - Master output volume
-- Volume, master volume and EQ values are relative to 0 dB (unchanged), and can be boosted (+dB) or cut (−dB).
+- Each channel also has a **Gain** knob (−∞ dB to +9 dB). It is not automatable and has no lane: one value per channel for the whole mix.
+- Each channel's **Volume** is a fader (slider) from 0 (silent) to 10 (unity), like a mixer's channel fader.
+- Gain, master volume and EQ values are relative to 0 dB (unchanged), and can be boosted (+dB) or cut (−dB).
   - EQ bands: −24 dB to +24 dB by default; the range is set per band in Settings (see EQ settings).
-  - Track and master volume: −∞ dB (silence) to +9 dB.
+  - Channel gain and master volume: −∞ dB (silence) to +9 dB.
 - These values snap to 0 dB when dragged near it, like the centre notch on a mixer knob, so it's easy to return a value exactly to unchanged later in the mix.
 - The crossfader snaps to its centre in the same way.
 
@@ -132,6 +136,7 @@ MP3, FLAC, WAV, AIFF, M4A.
 
 - One filter knob per channel, like the Filter on a Pioneer DJM: centre (0) is off, turning left is a low-pass, turning right is a high-pass. It snaps to the centre like the other knobs.
 - The knob is silver, as on the Pioneer.
+- On the mixer the knob is labelled "Color"; its automation lane is labelled "Filter".
 - Slope and resonance follow the Pioneer as closely as is known (see the `dj-mixer-eq` skill).
 
 ### Crossfader curve

@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 
 use dj_core::editor::MIN_CLIP_LEN;
-use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Source, TrackParam};
+use dj_core::{Clip, ClipId, EqBand, LaneRange, LaneRef, Project, Source, TrackParam};
 
 use crate::{App, fmt_lane_value};
 
@@ -14,11 +14,14 @@ const RULER_H: f32 = 26.0;
 /// Clip rows grow into spare height between these sizes.
 const CLIP_H_MIN: f32 = 90.0;
 const CLIP_H_MAX: f32 = 170.0;
-/// Height of each track automation lane when all are shown.
+/// Default (and smallest) height of each track automation lane.
 const TRACK_LANE_H: f32 = 38.0;
-/// Height of the single track lane when the window is too short to show them all.
-const SINGLE_LANE_H: f32 = 64.0;
+/// Default (and smallest) height of the crossfader and master lanes.
 const GLOBAL_LANE_H: f32 = 48.0;
+/// Tallest a lane can be resized to.
+const LANE_H_MAX: f32 = 400.0;
+/// How close to the bottom edge of a lane's header a drag resizes the lane.
+const RESIZE_GRAB: f32 = 4.0;
 const TRACK_GAP: f32 = 6.0;
 const HANDLE_H: f32 = 18.0;
 const EDGE_GRAB: f32 = 7.0;
@@ -59,6 +62,8 @@ const CURSOR_COLOUR: Color32 = Color32::from_rgb(255, 230, 90);
 pub struct View {
     /// Timeline time at the left edge (seconds).
     pub start: f64,
+    /// Vertical scroll of the rows below the ruler (pixels), when they don't all fit.
+    pub y: f32,
     pub px_per_sec: f64,
     /// Width of the timeline area, updated every frame.
     pub width: f32,
@@ -68,6 +73,7 @@ impl Default for View {
     fn default() -> Self {
         View {
             start: 0.0,
+            y: 0.0,
             px_per_sec: 8.0,
             width: 1000.0,
         }
@@ -177,12 +183,26 @@ pub enum Drag {
     },
 }
 
+/// Default (and smallest) height of `lane`.
+fn default_lane_h(lane: LaneRef) -> f32 {
+    match lane {
+        LaneRef::Track(..) => TRACK_LANE_H,
+        _ => GLOBAL_LANE_H,
+    }
+}
+
+/// Height of `lane`: the one saved in the project, or its default.
+fn lane_h(p: &Project, lane: LaneRef) -> f32 {
+    p.lane_heights.get(lane).map_or(default_lane_h(lane), |h| {
+        h.clamp(default_lane_h(lane), LANE_H_MAX)
+    })
+}
+
 /// One track's rows: the clip row, then its automation lanes.
 struct TrackRows {
     clip: Rect,
     clip_header: Rect,
-    /// (parameter, lane rect, header rect). All parameters, or just the selected one when
-    /// the window is too short (see [`Layout::all_lanes`]).
+    /// (parameter, lane rect, header rect).
     lanes: Vec<(TrackParam, Rect, Rect)>,
 }
 
@@ -197,55 +217,59 @@ impl TrackRows {
 }
 
 struct Layout {
+    /// The whole timeline, headers included.
+    full: Rect,
+    /// The timeline area right of the headers: ruler and rows.
     area: Rect,
     ruler: Rect,
+    /// The visible part of the rows below the ruler (right of the headers); they scroll
+    /// vertically inside it.
+    body: Rect,
+    /// The same, for the header column.
+    header_body: Rect,
     tracks: [TrackRows; 2],
-    /// True when every track lane is shown; false = one lane per track, chosen from a menu.
-    all_lanes: bool,
     crossfader: (Rect, Rect),
     master: (Rect, Rect),
+    /// Vertical scroll in use, and the most it can be.
+    scroll: f32,
+    max_scroll: f32,
 }
 
 impl Layout {
-    fn new(full: Rect, bands: &[EqBand], lane_param: [TrackParam; 2]) -> Layout {
+    fn new(full: Rect, project: &Project, scroll: f32) -> Layout {
         let area_left = full.left() + HEADER_W;
+        let bands = project.eq_mode.bands();
+        let params: Vec<TrackParam> = std::iter::once(TrackParam::Volume)
+            .chain(bands.iter().map(|&b| TrackParam::Eq(b)))
+            .chain(std::iter::once(TrackParam::Filter))
+            .collect();
+        let view_top = full.top() + RULER_H;
+        let view_h = full.bottom() - view_top;
+        let lanes_h: f32 = (0..2)
+            .flat_map(|t| params.iter().map(move |&p| LaneRef::Track(t, p)))
+            .chain([LaneRef::Crossfader, LaneRef::MasterVolume])
+            .map(|l| lane_h(project, l))
+            .sum();
+        let fixed = 4.0 + 2.0 * TRACK_GAP;
+        let clip_h = ((view_h - fixed - lanes_h) / 2.0).clamp(CLIP_H_MIN, CLIP_H_MAX);
+        let content_h = 2.0 * clip_h + lanes_h + fixed;
+        let max_scroll = (content_h - view_h).max(0.0);
+        let scroll = scroll.clamp(0.0, max_scroll);
+
         let row = |y: f32, h: f32| {
             (
                 Rect::from_min_max(Pos2::new(area_left, y), Pos2::new(full.right(), y + h)),
                 Rect::from_min_max(Pos2::new(full.left(), y), Pos2::new(area_left - 4.0, y + h)),
             )
         };
-        let params: Vec<TrackParam> = std::iter::once(TrackParam::Volume)
-            .chain(bands.iter().map(|&b| TrackParam::Eq(b)))
-            .chain(std::iter::once(TrackParam::Filter))
-            .collect();
-        let fixed = RULER_H + 2.0 * GLOBAL_LANE_H + 4.0 + 2.0 * TRACK_GAP;
-        let all_h = 2.0 * TRACK_LANE_H * params.len() as f32;
-        let all_lanes = fixed + all_h + 2.0 * CLIP_H_MIN <= full.height();
-        let lanes_h = if all_lanes {
-            all_h
-        } else {
-            2.0 * SINGLE_LANE_H
-        };
-        let clip_h = ((full.height() - fixed - lanes_h) / 2.0).clamp(CLIP_H_MIN, CLIP_H_MAX);
-
-        let mut y = full.top() + RULER_H;
+        let mut y = view_top - scroll;
         let tracks = std::array::from_fn(|t| {
             let (clip, clip_header) = row(y, clip_h);
             y += clip_h;
-            let shown: Vec<TrackParam> = if all_lanes {
-                params.clone()
-            } else {
-                vec![lane_param[t]]
-            };
-            let h = if all_lanes {
-                TRACK_LANE_H
-            } else {
-                SINGLE_LANE_H
-            };
-            let lanes = shown
-                .into_iter()
-                .map(|p| {
+            let lanes = params
+                .iter()
+                .map(|&p| {
+                    let h = lane_h(project, LaneRef::Track(t, p));
                     let (lane, header) = row(y, h);
                     y += h;
                     (p, lane, header)
@@ -258,22 +282,33 @@ impl Layout {
                 lanes,
             }
         });
-        let crossfader = row(y, GLOBAL_LANE_H);
-        let master = row(y + GLOBAL_LANE_H + 4.0, GLOBAL_LANE_H);
-        let bottom = master.0.bottom();
+        let crossfader = row(y, lane_h(project, LaneRef::Crossfader));
+        y = crossfader.0.bottom() + 4.0;
+        let master = row(y, lane_h(project, LaneRef::MasterVolume));
+        let bottom = master.0.bottom().min(full.bottom());
         Layout {
+            full,
             area: Rect::from_min_max(
                 Pos2::new(area_left, full.top()),
                 Pos2::new(full.right(), bottom),
             ),
             ruler: Rect::from_min_max(
                 Pos2::new(area_left, full.top()),
-                Pos2::new(full.right(), full.top() + RULER_H),
+                Pos2::new(full.right(), view_top),
+            ),
+            body: Rect::from_min_max(
+                Pos2::new(area_left, view_top),
+                Pos2::new(full.right(), bottom),
+            ),
+            header_body: Rect::from_min_max(
+                Pos2::new(full.left(), view_top),
+                Pos2::new(area_left, bottom),
             ),
             tracks,
-            all_lanes,
             crossfader,
             master,
+            scroll,
+            max_scroll,
         }
     }
 
@@ -285,19 +320,27 @@ impl Layout {
         })
     }
 
-    /// Every visible automation lane.
-    fn lanes(&self) -> Vec<(LaneRef, Rect)> {
-        let mut out: Vec<(LaneRef, Rect)> = (0..2)
+    /// Every automation lane: (lane, lane rect, header rect).
+    fn lanes_with_headers(&self) -> Vec<(LaneRef, Rect, Rect)> {
+        let mut out: Vec<(LaneRef, Rect, Rect)> = (0..2)
             .flat_map(|t| {
                 self.tracks[t]
                     .lanes
                     .iter()
-                    .map(move |(p, r, _)| (LaneRef::Track(t, *p), *r))
+                    .map(move |(p, r, h)| (LaneRef::Track(t, *p), *r, *h))
             })
             .collect();
-        out.push((LaneRef::Crossfader, self.crossfader.0));
-        out.push((LaneRef::MasterVolume, self.master.0));
+        out.push((LaneRef::Crossfader, self.crossfader.0, self.crossfader.1));
+        out.push((LaneRef::MasterVolume, self.master.0, self.master.1));
         out
+    }
+
+    /// Every automation lane.
+    fn lanes(&self) -> Vec<(LaneRef, Rect)> {
+        self.lanes_with_headers()
+            .into_iter()
+            .map(|(l, r, _)| (l, r))
+            .collect()
     }
 }
 
@@ -353,13 +396,16 @@ fn y_to_value(range: &LaneRange, y: f32, rect: Rect) -> f64 {
 
 /// Snap tolerance equivalent to a few pixels in this lane.
 fn snap_tol(range: &LaneRange, rect: Rect) -> f64 {
-    5.0 / (rect.height() - 2.0 * LANE_PAD) as f64 * (range.max - range.min)
+    3.0 / (rect.height() - 2.0 * LANE_PAD) as f64 * (range.max - range.min)
 }
 
 impl App {
     fn hit(&self, l: &Layout, pos: Pos2) -> Hit {
         if l.ruler.contains(pos) {
             return Hit::Ruler;
+        }
+        if !l.body.contains(pos) {
+            return Hit::Empty;
         }
         let left = l.area.left();
         for t in 0..2 {
@@ -430,16 +476,8 @@ impl App {
 
     pub fn timeline(&mut self, ui: &mut Ui) {
         let full = ui.available_rect_before_wrap();
-        let bands = self.editor.project().eq_mode.bands();
-        // Low-mid isn't available in 3-band mode.
-        for p in &mut self.lane_param {
-            if let TrackParam::Eq(b) = *p
-                && !bands.contains(&b)
-            {
-                *p = TrackParam::Volume;
-            }
-        }
-        let l = Layout::new(full, bands, self.lane_param);
+        let l = Layout::new(full, self.editor.project(), self.view.y);
+        self.view.y = l.scroll;
         ui.allocate_rect(
             Rect::from_min_max(full.min, Pos2::new(full.right(), l.area.bottom())),
             Sense::hover(),
@@ -491,24 +529,26 @@ impl App {
         }
         for (r, source, id) in spots {
             ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(l.body));
                 ui.horizontal(|ui| self.missing_controls(ui, source, Some(id), true));
             });
         }
     }
 
     fn headers(&mut self, ui: &mut Ui, l: &Layout) {
-        let bands = self.editor.project().eq_mode.bands();
+        // Headers scroll with their rows, below the ruler.
+        let painter = ui.painter_at(l.header_body);
         for t in 0..2 {
             let rows = &l.tracks[t];
             let clip_h = rows.clip_header;
-            ui.painter()
-                .rect_filled(clip_h, 4.0, Color32::from_gray(38));
-            ui.painter().rect_filled(
+            painter.rect_filled(clip_h, 4.0, Color32::from_gray(38));
+            painter.rect_filled(
                 Rect::from_min_size(clip_h.min, Vec2::new(4.0, clip_h.height())),
                 2.0,
                 TRACK_COLOURS[t],
             );
             ui.scope_builder(UiBuilder::new().max_rect(clip_h.shrink(10.0)), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(l.header_body));
                 ui.label(
                     egui::RichText::new(format!("Channel {}", t + 1))
                         .strong()
@@ -525,57 +565,27 @@ impl App {
                 );
             });
             for (param, _, header) in &rows.lanes {
-                ui.painter()
-                    .rect_filled(*header, 2.0, Color32::from_gray(32));
-                ui.painter().rect_filled(
+                painter.rect_filled(*header, 2.0, Color32::from_gray(32));
+                painter.rect_filled(
                     Rect::from_min_size(header.min, Vec2::new(4.0, header.height())),
                     0.0,
                     TRACK_COLOURS[t].gamma_multiply(0.5),
                 );
-                if l.all_lanes {
-                    ui.painter().text(
-                        header.left_center() + Vec2::new(12.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        param.label(),
-                        FontId::proportional(12.5),
-                        param_colour(*param),
-                    );
-                } else {
-                    // Window too short to show every lane: choose one from a menu.
-                    ui.scope_builder(UiBuilder::new().max_rect(header.shrink(8.0)), |ui| {
-                        ui.label(egui::RichText::new("Automation").weak().small());
-                        egui::ComboBox::from_id_salt(("lane", t))
-                            .width(120.0)
-                            .selected_text(self.lane_param[t].label())
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.lane_param[t],
-                                    TrackParam::Volume,
-                                    "Volume",
-                                );
-                                for &b in bands {
-                                    ui.selectable_value(
-                                        &mut self.lane_param[t],
-                                        TrackParam::Eq(b),
-                                        b.label(),
-                                    );
-                                }
-                                ui.selectable_value(
-                                    &mut self.lane_param[t],
-                                    TrackParam::Filter,
-                                    "Filter",
-                                );
-                            });
-                    });
-                }
+                painter.text(
+                    header.left_center() + Vec2::new(12.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    param.label(),
+                    FontId::proportional(12.5),
+                    param_colour(*param),
+                );
             }
         }
         for (rect, name) in [
             (l.crossfader.1, "Crossfader"),
             (l.master.1, "Master volume"),
         ] {
-            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(32));
-            ui.painter().text(
+            painter.rect_filled(rect, 4.0, Color32::from_gray(32));
+            painter.text(
                 rect.left_center() + Vec2::new(10.0, 0.0),
                 Align2::LEFT_CENTER,
                 name,
@@ -583,10 +593,62 @@ impl App {
                 ui.visuals().text_color(),
             );
         }
+        self.lane_resize_handles(ui, l);
+    }
+
+    /// Drag the bottom edge of a lane's header to change the lane's height (no smaller than
+    /// its default); double-click it to return to the default.
+    fn lane_resize_handles(&mut self, ui: &mut Ui, l: &Layout) {
+        for (lane, rect, header) in l.lanes_with_headers() {
+            let edge = Rect::from_x_y_ranges(
+                header.x_range(),
+                header.bottom() - RESIZE_GRAB..=header.bottom() + RESIZE_GRAB,
+            )
+            .intersect(l.header_body);
+            if !edge.is_positive() {
+                continue;
+            }
+            let resp = ui
+                .interact(
+                    edge,
+                    ui.scope_id().with(("lane_resize", lane)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            // Resize relative to the height when the drag started, so a click (or the
+            // clicks of a double-click) never changes it.
+            let start_id = resp.id.with("start_h");
+            if resp.drag_started() {
+                ui.data_mut(|d| d.insert_temp(start_id, rect.height()));
+            }
+            if resp.dragged()
+                && let Some(start) = ui.data(|d| d.get_temp::<f32>(start_id))
+                && let Some(dy) = resp.total_drag_delta().map(|d| d.y)
+            {
+                let h = (start + dy).clamp(default_lane_h(lane), LANE_H_MAX);
+                self.editor.set_lane_height(lane, h);
+            }
+            let double_clicked = resp.double_clicked()
+                || (resp.hovered()
+                    && ui.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }));
+            if double_clicked {
+                ui.data_mut(|d| d.remove::<f32>(start_id));
+                self.editor.set_lane_height(lane, default_lane_h(lane));
+            }
+            if resp.hovered() || resp.dragged() {
+                ui.painter_at(l.header_body).line_segment(
+                    [header.left_bottom(), header.right_bottom()],
+                    Stroke::new(2.0, Color32::from_gray(140)),
+                );
+            }
+        }
     }
 
     fn scroll_and_zoom(&mut self, ui: &Ui, l: &Layout, resp: &egui::Response) {
-        if !resp.hovered() {
+        if !ui.rect_contains_pointer(l.full) {
             return;
         }
         let (zoom, scroll, pos) = ui.input(|i| {
@@ -597,9 +659,15 @@ impl App {
             )
         });
         if zoom != 1.0 {
-            let anchor = pos.map_or(self.cursor, |p| self.view.t(l.area.left(), p.x));
-            self.view.zoom_by(zoom as f64, anchor);
-        } else {
+            if resp.hovered() {
+                let anchor = pos.map_or(self.cursor, |p| self.view.t(l.area.left(), p.x));
+                self.view.zoom_by(zoom as f64, anchor);
+            }
+        } else if l.max_scroll > 0.0 && scroll.y.abs() > scroll.x.abs() {
+            // The rows don't all fit: vertical scrolling scrolls them, horizontal scrolling
+            // (or Shift + wheel) scrolls the timeline.
+            self.view.y = (self.view.y - scroll.y).clamp(0.0, l.max_scroll);
+        } else if resp.hovered() {
             let dx = if scroll.x.abs() > scroll.y.abs() {
                 scroll.x
             } else {
@@ -1112,7 +1180,9 @@ impl App {
     // ------------------------------------------------------------------ painting
 
     fn paint(&self, ui: &Ui, l: &Layout) {
-        let painter = ui.painter_at(l.area);
+        // Rows scroll under the ruler, so they're clipped to the area below it.
+        let painter = ui.painter_at(l.body);
+        let area_painter = ui.painter_at(l.area);
         let left = l.area.left();
 
         // Backgrounds.
@@ -1130,10 +1200,11 @@ impl App {
                 );
             }
         }
-        painter.rect_filled(l.crossfader.0, 0.0, Color32::from_gray(20));
+        // Tinted slightly so the crossfader lane stands apart from the others.
+        painter.rect_filled(l.crossfader.0, 0.0, Color32::from_rgb(27, 20, 25));
         painter.rect_filled(l.master.0, 0.0, Color32::from_gray(20));
 
-        self.paint_ruler(&painter, l);
+        self.paint_ruler(&area_painter, l);
 
         // Clips.
         for t in 0..2 {
@@ -1272,7 +1343,24 @@ impl App {
             );
         }
 
+        // Scrollbar, when the rows don't all fit.
+        if l.max_scroll > 0.0 {
+            let h = l.body.height();
+            let content = h + l.max_scroll;
+            let thumb_h = (h * h / content).max(24.0);
+            let top = l.body.top() + (h - thumb_h) * l.scroll / l.max_scroll;
+            painter.rect_filled(
+                Rect::from_x_y_ranges(
+                    l.body.right() - 6.0..=l.body.right() - 2.0,
+                    top..=top + thumb_h,
+                ),
+                2.0,
+                Color32::from_white_alpha(70),
+            );
+        }
+
         // Cursor / playhead.
+        let painter = area_painter;
         let x = self.view.x(left, self.cursor);
         if x >= left {
             painter.line_segment(
@@ -1574,11 +1662,13 @@ impl App {
         };
 
         // Zero line (the snap point).
-        let zy = value_to_y(&range, 0.0, rect);
-        painter.line_segment(
-            [Pos2::new(rect.left(), zy), Pos2::new(rect.right(), zy)],
-            Stroke::new(1.0, Color32::from_gray(55)),
-        );
+        if range.snap_zero {
+            let zy = value_to_y(&range, 0.0, rect);
+            painter.line_segment(
+                [Pos2::new(rect.left(), zy), Pos2::new(rect.right(), zy)],
+                Stroke::new(1.0, Color32::from_gray(55)),
+            );
+        }
         let (top_label, bottom_label) = if range == LaneRange::CROSSFADER {
             ("1".to_string(), "2".to_string())
         } else {
@@ -1643,11 +1733,11 @@ impl App {
             );
             if rect.expand(5.0).contains(pos) {
                 if picked.as_ref().is_some_and(|r| r.contains(&i)) {
-                    painter.circle_filled(pos, 5.0, Color32::WHITE);
-                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, colour));
+                    painter.circle_filled(pos, 3.5, Color32::WHITE);
+                    painter.circle_stroke(pos, 3.5, Stroke::new(1.5, colour));
                 } else {
-                    painter.circle_filled(pos, 4.0, colour);
-                    painter.circle_stroke(pos, 4.0, Stroke::new(1.0, Color32::WHITE));
+                    painter.circle_filled(pos, 2.5, colour);
+                    painter.circle_stroke(pos, 2.5, Stroke::new(1.0, Color32::WHITE));
                 }
             }
         }

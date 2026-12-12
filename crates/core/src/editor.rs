@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::TIME_EPSILON;
+use crate::automation::LaneRange;
 use crate::mixer::{CrossfaderCurve, EqMode};
 use crate::project::{
     Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, Oversampling, Project, Source,
@@ -186,7 +187,8 @@ impl Editor {
 
     pub fn undo(&mut self) {
         self.end_gesture();
-        if let Some(p) = self.undo.pop() {
+        if let Some(mut p) = self.undo.pop() {
+            p.lane_heights = self.project.lane_heights.clone();
             self.redo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
         }
@@ -194,7 +196,8 @@ impl Editor {
 
     pub fn redo(&mut self) {
         self.end_gesture();
-        if let Some(p) = self.redo.pop() {
+        if let Some(mut p) = self.redo.pop() {
+            p.lane_heights = self.project.lane_heights.clone();
             self.undo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
         }
@@ -455,6 +458,23 @@ impl Editor {
         });
     }
 
+    /// Set a channel's gain (trim), in dB, clamped to [`LaneRange::VOLUME`].
+    pub fn set_gain(&mut self, track: usize, db: f64) {
+        let _ = self.edit(|p, _| {
+            p.tracks[track].gain_db = LaneRange::VOLUME.clamp(db);
+            Ok(())
+        });
+    }
+
+    /// Set an automation lane's display height. A view setting: saved with the project, but
+    /// not an undo step.
+    pub fn set_lane_height(&mut self, lane: LaneRef, height: f32) {
+        if self.project.lane_heights.get(lane) != Some(height) {
+            self.project.lane_heights.set(lane, height);
+            self.revision += 1;
+        }
+    }
+
     // ---- Automation ----
 
     /// Insert a point (or update the one at `time`). Returns its index.
@@ -549,6 +569,25 @@ fn insert_clip(p: &mut Project, s: &Sources, track: usize, clip: Clip) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lane_heights_are_not_undone() {
+        let mut e = Editor::new();
+        e.set_gain(0, -3.0);
+        e.set_lane_height(LaneRef::Crossfader, 90.0);
+        e.undo();
+        assert_eq!(e.project().tracks[0].gain_db, 0.0);
+        assert_eq!(
+            e.project().lane_heights.get(LaneRef::Crossfader),
+            Some(90.0)
+        );
+        e.redo();
+        assert_eq!(e.project().tracks[0].gain_db, -3.0);
+        assert_eq!(
+            e.project().lane_heights.get(LaneRef::Crossfader),
+            Some(90.0)
+        );
+    }
 
     fn editor_with_source(dur: f64) -> (Editor, SourceId) {
         let mut e = Editor::new();

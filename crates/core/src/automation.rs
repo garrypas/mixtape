@@ -28,6 +28,14 @@ impl LaneRange {
         default: 0.0,
         snap_zero: true,
     };
+    /// Channel volume fader: 0 (silent) to 10 (unity), like a mixer's channel fader
+    /// (see [`crate::mixer::fader_gain`]).
+    pub const FADER: LaneRange = LaneRange {
+        min: 0.0,
+        max: 10.0,
+        default: 10.0,
+        snap_zero: false,
+    };
     /// EQ band gain, in dB: the widest range the EQ settings allow. The range in use comes
     /// from the settings (see [`crate::mixer::EqSettings::range`]).
     pub const EQ: LaneRange = LaneRange {
@@ -67,9 +75,9 @@ impl LaneRange {
         }
     }
 
-    /// True if `v` means silence (volume lanes only).
+    /// True if `v` means silence (volume and fader lanes only).
     pub fn is_silent(&self, v: f64) -> bool {
-        *self == LaneRange::VOLUME && v <= self.min
+        (*self == LaneRange::VOLUME || *self == LaneRange::FADER) && v <= self.min
     }
 }
 

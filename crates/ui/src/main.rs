@@ -57,6 +57,15 @@ fn main() -> eframe::Result {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InspectorTab {
+    Mixer,
+    Clip,
+}
+
+/// Height of each channel's volume fader in the mixer.
+const FADER_H: f32 = 150.0;
+
 /// Result of analysing a file on a background thread.
 type AnalysisMsg = (SourceId, Result<Analysis, IoError>);
 
@@ -79,8 +88,8 @@ pub struct App {
     selected: Vec<ClipId>,
     /// A time range selected in one automation lane (its points are the selection).
     lane_sel: Option<timeline::LaneSel>,
-    /// Which parameter each track's automation lane shows.
-    lane_param: [TrackParam; 2],
+    /// Which page the right-hand panel shows.
+    inspector_tab: InspectorTab,
     drag: Drag,
     alert: Option<String>,
     /// A non-error message (e.g. export finished).
@@ -149,7 +158,7 @@ impl App {
             playing: false,
             selected: Vec::new(),
             lane_sel: None,
-            lane_param: [TrackParam::Volume; 2],
+            inspector_tab: InspectorTab::Mixer,
             drag: Drag::None,
             alert: None,
             info: None,
@@ -634,58 +643,104 @@ impl App {
     // ---------------------------------------------------------------- inspector
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Mixer");
-            ui.label(
-                RichText::new(format!(
-                    "Values at cursor {}",
-                    timeline::fmt_time(self.cursor)
-                ))
-                .weak(),
-            );
-            ui.label(
-                RichText::new("Turning a knob writes an automation point at the cursor.")
-                    .weak()
-                    .small(),
-            );
-            ui.add_space(6.0);
-
-            let bands = self.editor.project().eq_mode.bands();
-            ui.horizontal(|ui| {
-                for t in 0..2 {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("Channel {}", t + 1)).strong());
-                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Volume), "Volume");
-                        for &b in bands.iter().rev() {
-                            self.lane_knob(ui, LaneRef::Track(t, TrackParam::Eq(b)), b.label());
-                        }
-                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Filter), "Filter");
-                    });
-                    if t == 0 {
-                        ui.separator();
-                    }
-                }
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Master").strong());
-                    self.lane_knob(ui, LaneRef::MasterVolume, "Volume");
-                    ui.add_space(4.0);
-                    // Fills the space beside the tracks' EQ knobs.
-                    let knob_h = widgets::KNOB_H + ui.spacing().item_spacing.y;
-                    level_meter(ui, &self.meter, (bands.len() + 1) as f32 * knob_h - 4.0);
-                });
-            });
-
-            ui.add_space(6.0);
-            ui.label("Crossfader");
-            let lane = LaneRef::Crossfader;
-            let l = self.editor.project().lane(lane);
-            let (resp, new) = crossfader(ui, &l.range, l.value_at(self.cursor));
-            self.lane_widget_edit(&resp, lane, new);
-
-            ui.separator();
-            self.clip_inspector(ui);
+        ui.horizontal(|ui| {
+            for (tab, name) in [(InspectorTab::Mixer, "Mixer"), (InspectorTab::Clip, "Clip")] {
+                ui.selectable_value(&mut self.inspector_tab, tab, RichText::new(name).size(16.0));
+            }
         });
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| match self.inspector_tab {
+            InspectorTab::Mixer => self.mixer(ui),
+            InspectorTab::Clip => self.clip_inspector(ui),
+        });
+    }
+
+    fn mixer(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(format!(
+                "Values at cursor {}",
+                timeline::fmt_time(self.cursor)
+            ))
+            .weak(),
+        );
+        ui.label(
+            RichText::new("Moving a knob or fader writes an automation point at the cursor.")
+                .weak()
+                .small(),
+        );
+        ui.add_space(6.0);
+
+        let bands = self.editor.project().eq_mode.bands();
+        ui.horizontal(|ui| {
+            for t in 0..2 {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("Channel {}", t + 1)).strong());
+                    self.gain_knob(ui, t);
+                    for &b in bands.iter().rev() {
+                        self.lane_knob(ui, LaneRef::Track(t, TrackParam::Eq(b)), b.label());
+                    }
+                    self.lane_knob(ui, LaneRef::Track(t, TrackParam::Filter), "Color");
+                    self.fader(ui, t);
+                });
+                if t == 0 {
+                    ui.separator();
+                }
+            }
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Master").strong());
+                self.lane_knob(ui, LaneRef::MasterVolume, "Volume");
+                ui.add_space(4.0);
+                // Fills the space beside the channels' knobs and faders.
+                let knob_h = widgets::KNOB_H + ui.spacing().item_spacing.y;
+                let h = (bands.len() + 1) as f32 * knob_h + FADER_H + 20.0;
+                level_meter(ui, &self.meter, h);
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.label("Crossfader");
+        let lane = LaneRef::Crossfader;
+        let l = self.editor.project().lane(lane);
+        let (resp, new) = crossfader(ui, &l.range, l.value_at(self.cursor));
+        self.lane_widget_edit(&resp, lane, new);
+    }
+
+    /// A channel's gain (trim) knob. Not automated: one value for the whole mix.
+    fn gain_knob(&mut self, ui: &mut egui::Ui, track: usize) {
+        let value = self.editor.project().tracks[track].gain_db;
+        let (resp, new) = knob(ui, "Gain", &LaneRange::VOLUME, value, false, false);
+        let resp = resp.on_hover_text("Channel gain. Not automated: applies to the whole mix.");
+        if resp.drag_started() {
+            self.editor.begin_gesture();
+        }
+        if let Some(v) = new {
+            self.editor.set_gain(track, v);
+        }
+        if resp.drag_stopped() {
+            self.editor.end_gesture();
+        }
+    }
+
+    /// A channel's volume fader (0–10), automated like the knobs.
+    fn fader(&mut self, ui: &mut egui::Ui, track: usize) {
+        let lane = LaneRef::Track(track, TrackParam::Volume);
+        let range = self.lane_range(lane);
+        let old = range.clamp(self.editor.project().lane(lane).value_at(self.cursor));
+        let mut v = old;
+        ui.add_space(4.0);
+        let resp = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = FADER_H;
+                ui.add(
+                    egui::Slider::new(&mut v, range.min..=range.max)
+                        .vertical()
+                        .fixed_decimals(1),
+                )
+            })
+            .inner
+            .on_hover_text("Volume");
+        self.lane_widget_edit(&resp, lane, (v != old).then_some(v));
     }
 
     /// The range `lane` uses (EQ lanes take theirs from the EQ settings).
@@ -716,7 +771,6 @@ impl App {
     }
 
     fn clip_inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Clip");
         self.selected
             .retain(|id| self.editor.project().clip(*id).is_some());
         let id = match self.selected.as_slice() {

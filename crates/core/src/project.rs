@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{Lane, LaneRange};
-use crate::mixer::{CrossfaderCurve, EqBand, EqMode, EqSettings};
+use crate::mixer::{CrossfaderCurve, EqBand, EqMode, EqSettings, db_to_gain, fader_pos};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
@@ -126,6 +126,7 @@ impl Clip {
 /// Which per-track parameter a lane controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackParam {
+    /// The channel's volume fader (0..=10).
     Volume,
     Eq(EqBand),
     /// The channel's low/high-pass filter knob.
@@ -154,30 +155,63 @@ pub enum LaneRef {
 pub struct Track {
     /// Sorted by `timeline_start`; never overlapping.
     pub clips: Vec<Clip>,
-    pub volume: Lane,
+    /// Channel gain (trim) in dB, within [`LaneRange::VOLUME`]. Not automated.
+    #[serde(default)]
+    pub gain_db: f64,
+    /// Volume fader automation, 0..=10 ([`LaneRange::FADER`]).
+    #[serde(default = "fader_lane")]
+    pub fader: Lane,
     /// Indexed by [`EqBand::index`].
     pub eq: [Lane; 4],
     /// Low/high-pass filter knob. Missing in projects saved before it existed.
     #[serde(default = "filter_lane")]
     pub filter: Lane,
+    /// Volume automation in dB, from projects saved before the channel had separate gain and
+    /// fader. Converted to fader automation by [`Project::normalise`]; never saved.
+    #[serde(default, rename = "volume", skip_serializing)]
+    pub legacy_volume: Option<Lane>,
 }
 
 fn filter_lane() -> Lane {
     Lane::new(LaneRange::FILTER)
 }
 
+fn fader_lane() -> Lane {
+    Lane::new(LaneRange::FADER)
+}
+
 impl Default for Track {
     fn default() -> Self {
         Track {
             clips: Vec::new(),
-            volume: Lane::new(LaneRange::VOLUME),
+            gain_db: 0.0,
+            fader: fader_lane(),
             eq: std::array::from_fn(|_| Lane::new(LaneRange::EQ)),
             filter: filter_lane(),
+            legacy_volume: None,
         }
     }
 }
 
-/// Everything that undo/redo covers. Sources live outside this (see [`crate::Editor`])
+/// Display heights (pixels) of automation lanes the user has resized, saved with the project.
+/// Lanes not listed use their default height.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LaneHeights(Vec<(LaneRef, f32)>);
+
+impl LaneHeights {
+    pub fn get(&self, lane: LaneRef) -> Option<f32> {
+        self.0.iter().find(|(l, _)| *l == lane).map(|(_, h)| *h)
+    }
+
+    pub fn set(&mut self, lane: LaneRef, height: f32) {
+        match self.0.iter_mut().find(|(l, _)| *l == lane) {
+            Some(e) => e.1 = height,
+            None => self.0.push((lane, height)),
+        }
+    }
+}
+
+/// Everything that undo/redo covers (except `lane_heights`, which undo leaves alone). Sources live outside this (see [`crate::Editor`])
 /// because analysis results are not user edits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -186,6 +220,9 @@ pub struct Project {
     pub master_volume: Lane,
     pub eq_mode: EqMode,
     pub crossfader_curve: CrossfaderCurve,
+    /// View setting, not an edit: kept as it is by undo and redo.
+    #[serde(default)]
+    pub lane_heights: LaneHeights,
 }
 
 impl Default for Project {
@@ -196,6 +233,7 @@ impl Default for Project {
             master_volume: Lane::new(LaneRange::VOLUME),
             eq_mode: EqMode::default(),
             crossfader_curve: CrossfaderCurve::default(),
+            lane_heights: LaneHeights::default(),
         }
     }
 }
@@ -203,7 +241,7 @@ impl Default for Project {
 impl Project {
     pub fn lane(&self, r: LaneRef) -> &Lane {
         match r {
-            LaneRef::Track(t, TrackParam::Volume) => &self.tracks[t].volume,
+            LaneRef::Track(t, TrackParam::Volume) => &self.tracks[t].fader,
             LaneRef::Track(t, TrackParam::Eq(b)) => &self.tracks[t].eq[b.index()],
             LaneRef::Track(t, TrackParam::Filter) => &self.tracks[t].filter,
             LaneRef::Crossfader => &self.crossfader,
@@ -226,18 +264,26 @@ impl Project {
     }
 
     /// Bring a loaded project up to date: EQ lanes saved with an older, narrower range get the
-    /// current widest one, so points can use the full range the EQ settings allow.
+    /// current widest one, so points can use the full range the EQ settings allow; and old
+    /// volume automation (dB) becomes fader automation (boosts above 0 dB are capped).
     pub fn normalise(&mut self) {
         for t in &mut self.tracks {
             for l in &mut t.eq {
                 l.range = LaneRange::EQ;
+            }
+            if let Some(old) = t.legacy_volume.take() {
+                t.fader = fader_lane();
+                for p in &old.points {
+                    let pos = fader_pos(db_to_gain(p.value, LaneRange::VOLUME.min));
+                    t.fader.set_point(p.time, pos);
+                }
             }
         }
     }
 
     pub fn lane_mut(&mut self, r: LaneRef) -> &mut Lane {
         match r {
-            LaneRef::Track(t, TrackParam::Volume) => &mut self.tracks[t].volume,
+            LaneRef::Track(t, TrackParam::Volume) => &mut self.tracks[t].fader,
             LaneRef::Track(t, TrackParam::Eq(b)) => &mut self.tracks[t].eq[b.index()],
             LaneRef::Track(t, TrackParam::Filter) => &mut self.tracks[t].filter,
             LaneRef::Crossfader => &mut self.crossfader,
@@ -261,6 +307,26 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_volume_automation_becomes_fader_automation() {
+        let json = r#"{"clips":[],"volume":{"range":{"min":-60.0,"max":9.0,"default":0.0,"snap_zero":true},
+            "points":[{"time":1.0,"value":0.0},{"time":2.0,"value":-12.0},{"time":3.0,"value":-60.0}]},
+            "eq":[] }"#;
+        let mut v: serde_json::Value = serde_json::from_str(json).unwrap();
+        v["eq"] = serde_json::to_value(Track::default().eq).unwrap();
+        let mut p = Project::default();
+        p.tracks[0] = serde_json::from_value(v).unwrap();
+        p.normalise();
+        let f = &p.tracks[0].fader;
+        assert!(p.tracks[0].legacy_volume.is_none());
+        assert_eq!(f.range, LaneRange::FADER);
+        assert_eq!(f.points[0].value, 10.0);
+        assert!((f.points[1].value - 5.0).abs() < 0.03);
+        assert_eq!(f.points[2].value, 0.0);
+        let saved = serde_json::to_string(&p.tracks[0]).unwrap();
+        assert!(!saved.contains("\"volume\""));
+    }
 
     #[test]
     fn eq_lanes_use_the_eq_settings_range() {

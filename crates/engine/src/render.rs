@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use dj_core::mixer::db_to_gain;
+use dj_core::mixer::{db_to_gain, fader_gain};
 use dj_core::{
     Clip, ClipId, EqBand, EqSettings, LaneRange, LaneRef, Project, Source, SourceId, TrackParam,
 };
@@ -162,11 +162,10 @@ impl Renderer {
         let gains_at = |t: f64| {
             let (x1, x2) = p.crossfader_curve.gains(p.crossfader.value_at(t));
             let m = db_to_gain(p.master_volume.value_at(t), silence);
-            let v = |ti| {
-                db_to_gain(
-                    p.lane(LaneRef::Track(ti, TrackParam::Volume)).value_at(t),
-                    silence,
-                )
+            // Channel gain (trim), then the channel's volume fader.
+            let v = |ti: usize| {
+                db_to_gain(p.tracks[ti].gain_db, silence)
+                    * fader_gain(p.lane_value(LaneRef::Track(ti, TrackParam::Volume), &snap.eq, t))
             };
             [(x1 * v(0) * m) as f32, (x2 * v(1) * m) as f32]
         };
@@ -315,7 +314,12 @@ mod tests {
         let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
         e.add_clip(0, s, 0.0).unwrap();
         e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
-        e.set_lane_point(LaneRef::Track(0, TrackParam::Volume), 0.0, -6.0);
+        e.set_lane_point(LaneRef::Track(0, TrackParam::Volume), 0.0, 5.0);
+        let out = render(&e, 44100, 1.0, 100);
+        assert!((out[10] - 0.5 * 0.25).abs() < 1e-5); // fader at 5: a quarter of the level
+        e.set_gain(0, -6.0);
+        let out = render(&e, 44100, 1.0, 100);
+        assert!((out[10] - 0.5 * 0.25 * 10f32.powf(-6.0 / 20.0)).abs() < 1e-5);
         e.set_lane_point(LaneRef::MasterVolume, 0.0, LaneRange::VOLUME.min);
         let out = render(&e, 44100, 1.0, 100);
         assert_eq!(out[10], 0.0); // master at −∞

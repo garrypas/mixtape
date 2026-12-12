@@ -20,6 +20,8 @@ pub fn fmt_db(range: &LaneRange, v: f64) -> String {
 pub fn fmt_value(range: &LaneRange, v: f64) -> String {
     if *range == LaneRange::CROSSFADER {
         format!("{v:+.2}")
+    } else if *range == LaneRange::FADER {
+        format!("{v:.1}")
     } else if *range == LaneRange::FILTER {
         match dj_core::mixer::channel_filter(v) {
             None => "Off".into(),
