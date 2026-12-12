@@ -140,12 +140,24 @@ struct FileHover {
 pub enum Drag {
     None,
     Cursor,
+    /// Moving the selected clips together, by the handle of clip `id`.
     Move {
         id: ClipId,
+        /// Where in clip `id` it was grabbed, in seconds from its start.
         grab: f64,
-        track: usize,
-        start: f64,
+        /// Every clip being moved: (id, original track, original start).
+        group: Vec<(ClipId, usize, f64)>,
+        /// Time and track offsets applied to the whole group.
+        dt: f64,
+        dtrack: isize,
         ok: bool,
+    },
+    /// Dragging out a rectangle over the clip rows to select clips. `base` is the selection
+    /// it adds to (Shift held), otherwise empty.
+    Marquee {
+        anchor: Pos2,
+        current: Pos2,
+        base: Vec<ClipId>,
     },
     Trim {
         id: ClipId,
@@ -605,27 +617,45 @@ impl App {
         let left = l.area.left();
         let pos = resp.interact_pointer_pos();
 
+        let shift = ui.input(|i| i.modifiers.shift);
+
         if resp.drag_started() {
             let origin = ui
                 .input(|i| i.pointer.press_origin())
                 .or(pos)
                 .unwrap_or_default();
             let t = self.view.t(left, origin.x);
+            let in_clip_row = l.tracks.iter().any(|r| r.clip.contains(origin));
             self.drag = match self.hit(l, origin) {
                 Hit::ClipHandle { id } => {
-                    self.selected = Some(id);
-                    let c = self.editor.project().clip(id).unwrap();
-                    let (track, _) = self.editor.project().find_clip(id).unwrap();
+                    if !self.selected.contains(&id) {
+                        if !shift {
+                            self.selected.clear();
+                        }
+                        self.selected.push(id);
+                    }
+                    self.lane_sel = None;
+                    let p = self.editor.project();
+                    let group = self
+                        .selected
+                        .iter()
+                        .filter_map(|&s| {
+                            let (track, _) = p.find_clip(s)?;
+                            Some((s, track, p.clip(s)?.timeline_start))
+                        })
+                        .collect();
+                    let c = p.clip(id).unwrap();
                     Drag::Move {
                         id,
                         grab: t - c.timeline_start,
-                        track,
-                        start: c.timeline_start,
+                        group,
+                        dt: 0.0,
+                        dtrack: 0,
                         ok: true,
                     }
                 }
                 Hit::ClipEdge { id, left } => {
-                    self.selected = Some(id);
+                    self.selected = vec![id];
                     let c = self.editor.project().clip(id).unwrap();
                     Drag::Trim {
                         id,
@@ -650,9 +680,23 @@ impl App {
                 }
                 Hit::Lane { lane, .. } => {
                     let t = t.max(0.0);
-                    self.selected = None;
+                    self.selected.clear();
                     self.lane_sel = Some(LaneSel { lane, t0: t, t1: t });
                     Drag::Select { lane, anchor: t }
+                }
+                Hit::ClipBody { .. } | Hit::Empty if in_clip_row => {
+                    self.lane_sel = None;
+                    let base = if shift {
+                        self.selected.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    self.selected = base.clone();
+                    Drag::Marquee {
+                        anchor: origin,
+                        current: origin,
+                        base,
+                    }
                 }
                 Hit::Ruler | Hit::ClipBody { .. } | Hit::Empty => {
                     self.cursor = t.max(0.0);
@@ -677,9 +721,18 @@ impl App {
             let t = self.view.t(left, p.x).max(0.0);
             match self.hit(l, p) {
                 Hit::ClipHandle { id } | Hit::ClipBody { id } | Hit::ClipEdge { id, .. } => {
-                    self.selected = Some(id);
                     self.lane_sel = None;
-                    self.cursor = t;
+                    if shift {
+                        // Shift-click adds a clip to the selection, or takes it out.
+                        if let Some(i) = self.selected.iter().position(|s| *s == id) {
+                            self.selected.remove(i);
+                        } else {
+                            self.selected.push(id);
+                        }
+                    } else {
+                        self.selected = vec![id];
+                        self.cursor = t;
+                    }
                 }
                 Hit::LaneLine { lane, rect } => {
                     let range = self.lane_range(lane);
@@ -695,7 +748,9 @@ impl App {
                 Hit::Ruler => self.cursor = t,
                 Hit::Empty => {
                     self.cursor = t;
-                    self.selected = None;
+                    if !shift {
+                        self.selected.clear();
+                    }
                     self.lane_sel = None;
                 }
             }
@@ -734,12 +789,18 @@ impl App {
                 Drag::Move { .. } => Some(egui::CursorIcon::Grabbing),
                 Drag::Trim { .. } => Some(egui::CursorIcon::ResizeHorizontal),
                 Drag::Select { .. } => Some(egui::CursorIcon::Text),
+                Drag::Marquee { .. } => Some(egui::CursorIcon::Default),
                 Drag::None => match self.hit(l, h) {
                     Hit::ClipEdge { .. } => Some(egui::CursorIcon::ResizeHorizontal),
                     Hit::ClipHandle { .. } => Some(egui::CursorIcon::Grab),
                     Hit::Point { .. } => Some(egui::CursorIcon::PointingHand),
                     Hit::LaneLine { .. } => Some(egui::CursorIcon::Crosshair),
                     Hit::Lane { .. } => Some(egui::CursorIcon::Text),
+                    // Dragging in a clip row selects clips.
+                    Hit::ClipBody { .. } => Some(egui::CursorIcon::Default),
+                    Hit::Empty if l.tracks.iter().any(|r| r.clip.contains(h)) => {
+                        Some(egui::CursorIcon::Default)
+                    }
                     _ => Some(egui::CursorIcon::Text),
                 },
                 _ => None,
@@ -759,17 +820,45 @@ impl App {
             Drag::Move {
                 id,
                 grab,
-                track,
-                start,
+                group,
+                dt,
+                dtrack,
                 ok,
             } => {
-                let c = self.editor.project().clip(*id).unwrap();
-                let len = c.timeline_len(self.editor.clip_source(c));
+                let &(_, track0, start0) = group.iter().find(|g| g.0 == *id).unwrap();
+                // The whole group changes track only if every clip still lands on a track.
                 if let Some(tr) = l.track_at(p.y) {
-                    *track = tr;
+                    let d = tr as isize - track0 as isize;
+                    let fits = group.iter().all(|g| (0..2).contains(&(g.1 as isize + d)));
+                    *dtrack = if fits { d } else { 0 };
                 }
-                *start = (t - *grab).max(0.0);
-                *ok = self.editor.fits(*track, *start, *start + len, Some(*id));
+                let earliest = group.iter().map(|g| g.2).fold(f64::INFINITY, f64::min);
+                *dt = (t - *grab - start0).max(-earliest);
+                *ok = self
+                    .editor
+                    .can_move_clips(&group_moves(group, *dt, *dtrack));
+            }
+            Drag::Marquee {
+                anchor,
+                current,
+                base,
+            } => {
+                *current = p;
+                let r = Rect::from_two_pos(*anchor, p);
+                let (t0, t1) = (self.view.t(left, r.left()), self.view.t(left, r.right()));
+                let mut sel = base.clone();
+                for (tr, rows) in l.tracks.iter().enumerate() {
+                    if rows.clip.bottom() < r.top() || rows.clip.top() > r.bottom() {
+                        continue;
+                    }
+                    for c in &self.editor.project().tracks[tr].clips {
+                        let hit = c.timeline_start <= t1 && self.editor.clip_end(c) >= t0;
+                        if hit && !sel.contains(&c.id) {
+                            sel.push(c.id);
+                        }
+                    }
+                }
+                self.selected = sel;
             }
             Drag::Trim {
                 id,
@@ -820,7 +909,7 @@ impl App {
     /// Make one automation point the selection.
     fn select_point(&mut self, lane: LaneRef, index: usize) {
         if let Some(pt) = self.editor.project().lane(lane).points.get(index) {
-            self.selected = None;
+            self.selected.clear();
             self.lane_sel = Some(LaneSel {
                 lane,
                 t0: pt.time,
@@ -832,14 +921,14 @@ impl App {
     fn drag_commit(&mut self) {
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Move {
-                id,
-                track,
-                start,
+                group,
+                dt,
+                dtrack,
                 ok,
                 ..
             } => {
                 if ok {
-                    let r = self.editor.move_clip(id, track, start);
+                    let r = self.editor.move_clips(&group_moves(&group, dt, dtrack));
                     self.report(r);
                 }
                 // An invalid drop is simply not allowed: the clip stays where it was.
@@ -857,7 +946,7 @@ impl App {
                 }
             }
             Drag::Point { .. } => self.editor.end_gesture(),
-            Drag::Select { .. } | Drag::Cursor | Drag::None => {}
+            Drag::Select { .. } | Drag::Marquee { .. } | Drag::Cursor | Drag::None => {}
         }
     }
 
@@ -1050,7 +1139,8 @@ impl App {
         for t in 0..2 {
             let row = l.tracks[t].clip;
             for c in &self.editor.project().tracks[t].clips {
-                let moving = matches!(&self.drag, Drag::Move { id, .. } if *id == c.id);
+                let moving = matches!(&self.drag, Drag::Move { group, .. }
+                    if group.iter().any(|g| g.0 == c.id));
                 let x0 = self.view.x(left, c.timeline_start);
                 let x1 = self.view.x(left, self.editor.clip_end(c));
                 self.paint_clip(
@@ -1066,48 +1156,66 @@ impl App {
         // Drag ghosts.
         match &self.drag {
             Drag::Move {
-                id,
-                track,
-                start,
+                group,
+                dt,
+                dtrack,
                 ok,
                 ..
             } => {
-                let c = self.editor.project().clip(*id).unwrap();
-                let len = c.timeline_len(self.editor.clip_source(c));
-                let row = l.tracks[*track].clip;
-                let r = Rect::from_x_y_ranges(
-                    self.view.x(left, *start)..=self.view.x(left, start + len),
-                    row.top() + 4.0..=row.bottom() - 4.0,
-                );
-                // Waveform and beat grid are drawn from the clip's position, so draw a copy
-                // placed where it's being dragged to.
-                let mut ghost = c.clone();
-                ghost.timeline_start = *start;
-                self.paint_clip(&painter, &ghost, *track, r, 0.85);
-                // Superimpose its beat grid on the other channel's clips where they overlap,
-                // to line the beats up.
-                let other = 1 - *track;
-                let row = l.tracks[other].clip;
-                let (g0, g1) = (*start, start + len);
-                for oc in &self.editor.project().tracks[other].clips {
-                    let (o0, o1) = (oc.timeline_start.max(g0), self.editor.clip_end(oc).min(g1));
-                    if o1 <= o0 {
-                        continue;
+                for (id, track, start) in group_moves(group, *dt, *dtrack) {
+                    let c = self.editor.project().clip(id).unwrap();
+                    let len = c.timeline_len(self.editor.clip_source(c));
+                    let row = l.tracks[track].clip;
+                    let r = Rect::from_x_y_ranges(
+                        self.view.x(left, start)..=self.view.x(left, start + len),
+                        row.top() + 4.0..=row.bottom() - 4.0,
+                    );
+                    // Waveform and beat grid are drawn from the clip's position, so draw a
+                    // copy placed where it's being dragged to.
+                    let mut ghost = c.clone();
+                    ghost.timeline_start = start;
+                    self.paint_clip(&painter, &ghost, track, r, 0.85);
+                    // Superimpose its beat grid on the other channel's clips (those staying
+                    // put) where they overlap, to line the beats up.
+                    let other = 1 - track;
+                    let row = l.tracks[other].clip;
+                    let (g0, g1) = (start, start + len);
+                    for oc in &self.editor.project().tracks[other].clips {
+                        if group.iter().any(|g| g.0 == oc.id) {
+                            continue;
+                        }
+                        let (o0, o1) =
+                            (oc.timeline_start.max(g0), self.editor.clip_end(oc).min(g1));
+                        if o1 <= o0 {
+                            continue;
+                        }
+                        let body = Rect::from_x_y_ranges(
+                            self.view.x(left, o0)..=self.view.x(left, o1),
+                            row.top() + 4.0 + HANDLE_H..=row.bottom() - 4.0,
+                        );
+                        self.paint_beat_grid(
+                            &painter,
+                            &ghost,
+                            self.editor.clip_source(c),
+                            body,
+                            1.0,
+                            Some(TRACK_COLOURS[track]),
+                        );
                     }
-                    let body = Rect::from_x_y_ranges(
-                        self.view.x(left, o0)..=self.view.x(left, o1),
-                        row.top() + 4.0 + HANDLE_H..=row.bottom() - 4.0,
-                    );
-                    self.paint_beat_grid(
-                        &painter,
-                        &ghost,
-                        self.editor.clip_source(c),
-                        body,
-                        1.0,
-                        Some(TRACK_COLOURS[*track]),
-                    );
+                    ghost_outline(&painter, r, *ok);
                 }
-                ghost_outline(&painter, r, *ok);
+            }
+            Drag::Marquee {
+                anchor, current, ..
+            } => {
+                let r = Rect::from_two_pos(*anchor, *current);
+                painter.rect_filled(r, 0.0, Color32::from_white_alpha(18));
+                painter.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(140)),
+                    StrokeKind::Inside,
+                );
             }
             Drag::Trim {
                 id,
@@ -1235,7 +1343,7 @@ impl App {
         }
         let src = self.editor.clip_source(c);
         let colour = TRACK_COLOURS[track];
-        let selected = self.selected == Some(c.id);
+        let selected = self.selected.contains(&c.id);
         let rounding = egui::CornerRadius {
             nw: 6,
             ne: 6,
@@ -1564,6 +1672,18 @@ impl App {
             );
         }
     }
+}
+
+/// Where each clip of a moving group lands: (id, track, timeline start).
+fn group_moves(
+    group: &[(ClipId, usize, f64)],
+    dt: f64,
+    dtrack: isize,
+) -> Vec<(ClipId, usize, f64)> {
+    group
+        .iter()
+        .map(|&(id, track, start)| (id, (track as isize + dtrack) as usize, start + dt))
+        .collect()
 }
 
 fn ghost_outline(painter: &egui::Painter, r: Rect, ok: bool) {

@@ -75,7 +75,8 @@ pub struct App {
     view: View,
     cursor: f64,
     playing: bool,
-    selected: Option<ClipId>,
+    /// Selected clips, on either track. The inspector shows the clip when there is one.
+    selected: Vec<ClipId>,
     /// A time range selected in one automation lane (its points are the selection).
     lane_sel: Option<timeline::LaneSel>,
     /// Which parameter each track's automation lane shows.
@@ -146,7 +147,7 @@ impl App {
             view: View::default(),
             cursor: 0.0,
             playing: false,
-            selected: None,
+            selected: Vec::new(),
             lane_sel: None,
             lane_param: [TrackParam::Volume; 2],
             drag: Drag::None,
@@ -218,7 +219,7 @@ impl App {
             );
             match self.editor.add_clip(track, id, time) {
                 Ok(clip) => {
-                    self.selected = Some(clip);
+                    self.selected = vec![clip];
                     time += info.duration;
                     self.analyse(ctx, id, path);
                 }
@@ -465,8 +466,9 @@ impl App {
             self.editor.remove_lane_points(sel.lane, sel.t0, sel.t1);
             return;
         }
-        if let Some(id) = self.selected.take() {
-            let r = self.editor.delete_clip(id);
+        if !self.selected.is_empty() {
+            let ids = std::mem::take(&mut self.selected);
+            let r = self.editor.delete_clips(&ids);
             self.report(r);
         }
     }
@@ -474,7 +476,7 @@ impl App {
     /// Split the selected clip at the cursor (or whichever clip is under the cursor).
     fn split_selected(&mut self) {
         let p = self.editor.project();
-        let target = self.selected.filter(|id| {
+        let target = self.selected.iter().copied().find(|id| {
             p.clip(*id).is_some_and(|c| {
                 c.timeline_start < self.cursor && self.editor.clip_end(c) > self.cursor
             })
@@ -715,17 +717,37 @@ impl App {
 
     fn clip_inspector(&mut self, ui: &mut egui::Ui) {
         ui.heading("Clip");
-        let Some(id) = self.selected else {
-            ui.label(
-                RichText::new(
-                    "Drag music files onto Track 1 or Track 2, then click a clip to select it.",
-                )
-                .weak(),
-            );
-            return;
+        self.selected
+            .retain(|id| self.editor.project().clip(*id).is_some());
+        let id = match self.selected.as_slice() {
+            [] => {
+                ui.label(
+                    RichText::new(
+                        "Drag music files onto Track 1 or Track 2, then click a clip to select it.",
+                    )
+                    .weak(),
+                );
+                return;
+            }
+            [id] => *id,
+            many => {
+                ui.label(RichText::new(format!("{} clips selected", many.len())).strong());
+                ui.label(
+                    RichText::new("Drag any selected clip by its title bar to move them together.")
+                        .weak(),
+                );
+                ui.add_space(6.0);
+                if ui
+                    .button("🗑 Delete")
+                    .on_hover_text("Delete / Backspace")
+                    .clicked()
+                {
+                    self.delete_selected();
+                }
+                return;
+            }
         };
         let Some(clip) = self.editor.project().clip(id).cloned() else {
-            self.selected = None;
             return;
         };
         let src = self.editor.clip_source(&clip).clone();

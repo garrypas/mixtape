@@ -284,8 +284,25 @@ impl Editor {
         })
     }
 
+    /// Move several clips at once, as one undo step: each `(id, track, timeline_start)`.
+    /// Clips in the group may move into each other's old places; the whole move is refused
+    /// if any clip would overlap another.
+    pub fn move_clips(&mut self, moves: &[(ClipId, usize, f64)]) -> Result<(), EditError> {
+        self.edit(|p, s| apply_moves(p, s, moves))
+    }
+
+    /// Would [`Editor::move_clips`] succeed?
+    pub fn can_move_clips(&self, moves: &[(ClipId, usize, f64)]) -> bool {
+        apply_moves(&mut self.project.clone(), &self.sources, moves).is_ok()
+    }
+
     pub fn delete_clip(&mut self, id: ClipId) -> Result<(), EditError> {
         self.edit(|p, _| take_clip(p, id).map(|_| ()))
+    }
+
+    /// Delete several clips as one undo step.
+    pub fn delete_clips(&mut self, ids: &[ClipId]) -> Result<(), EditError> {
+        self.edit(|p, _| ids.iter().try_for_each(|&id| take_clip(p, id).map(|_| ())))
     }
 
     /// Set the part of the source file a clip plays. The audio stays where it is on the
@@ -498,6 +515,25 @@ fn take_clip(p: &mut Project, id: ClipId) -> Result<Clip, EditError> {
     Ok(p.tracks[t].clips.remove(i))
 }
 
+fn apply_moves(
+    p: &mut Project,
+    s: &Sources,
+    moves: &[(ClipId, usize, f64)],
+) -> Result<(), EditError> {
+    let mut taken = Vec::with_capacity(moves.len());
+    for &(id, track, start) in moves {
+        if track >= p.tracks.len() {
+            return Err(EditError::UnknownClip);
+        }
+        let mut clip = take_clip(p, id)?;
+        clip.timeline_start = start.max(0.0);
+        taken.push((track, clip));
+    }
+    taken
+        .into_iter()
+        .try_for_each(|(track, clip)| insert_clip(p, s, track, clip))
+}
+
 /// Insert keeping the track sorted, or fail if it would overlap.
 fn insert_clip(p: &mut Project, s: &Sources, track: usize, clip: Clip) -> Result<(), EditError> {
     let end = clip.timeline_end(&s[&clip.source]);
@@ -585,6 +621,46 @@ mod tests {
         let c = e.project().clip(a).unwrap();
         assert_eq!(c.timeline_start, 7.0);
         assert_eq!(e.clip_end(c), 13.0);
+    }
+
+    #[test]
+    fn move_clips_moves_a_group_as_one_step() {
+        let (mut e, s) = editor_with_source(10.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        let b = e.add_clip(0, s, 10.0).unwrap();
+        let c = e.add_clip(1, s, 5.0).unwrap();
+        // Shift right by 10 s: `a` moves into `b`'s old place, which is fine.
+        let moves = [(a, 0, 10.0), (b, 0, 20.0), (c, 1, 15.0)];
+        assert!(e.can_move_clips(&moves));
+        e.move_clips(&moves).unwrap();
+        assert_eq!(e.project().clip(a).unwrap().timeline_start, 10.0);
+        assert_eq!(e.project().clip(c).unwrap().timeline_start, 15.0);
+        e.undo();
+        assert_eq!(e.project().clip(b).unwrap().timeline_start, 10.0);
+        assert_eq!(e.project().clip(c).unwrap().timeline_start, 5.0);
+    }
+
+    #[test]
+    fn move_clips_refuses_overlap() {
+        let (mut e, s) = editor_with_source(10.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        e.add_clip(0, s, 30.0).unwrap();
+        let c = e.add_clip(1, s, 0.0).unwrap();
+        let moves = [(a, 0, 25.0), (c, 1, 25.0)];
+        assert!(!e.can_move_clips(&moves));
+        assert_eq!(e.move_clips(&moves), Err(EditError::Overlap));
+        assert_eq!(e.project().clip(a).unwrap().timeline_start, 0.0);
+    }
+
+    #[test]
+    fn delete_clips_is_one_undo_step() {
+        let (mut e, s) = editor_with_source(10.0);
+        let a = e.add_clip(0, s, 0.0).unwrap();
+        let b = e.add_clip(1, s, 0.0).unwrap();
+        e.delete_clips(&[a, b]).unwrap();
+        assert!(e.project().clip(a).is_none() && e.project().clip(b).is_none());
+        e.undo();
+        assert!(e.project().clip(a).is_some() && e.project().clip(b).is_some());
     }
 
     #[test]

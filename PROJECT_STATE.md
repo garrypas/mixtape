@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-09. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-12. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 42 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 45 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
 
 ## Crates
@@ -22,6 +22,11 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+**Multi-clip selection (2026-12-12)**
+- Dragging in a clip row now draws a selection rectangle (previously it moved the cursor). It selects clips on both tracks it touches. Shift-click toggles a clip in the selection; Shift-drag adds to it.
+- Dragging a selected clip's title bar moves the whole selection, keeping their spacing, with a ghost and beat-grid overlay per clip. One undo step; refused if any clip would overlap. The group changes track only if all clips stay on a track (so a selection spanning both tracks moves in time only).
+- Delete removes every selected clip as one undo step. With several selected, the inspector shows the count and a Delete button. Clicking a clip still places the cursor; dragging the cursor is now done in the ruler.
 
 **Clip move preview**
 - While a clip is being moved, its ghost now shows the waveform and beat grid at the new position, so it can be lined up with the other channel. Previously these were drawn at the old position and hidden, leaving an empty box.

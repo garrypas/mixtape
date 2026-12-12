@@ -91,7 +91,7 @@ impl App {
         self.keep_bpm.clear();
         self.missing.clear();
         self.replacing.clear();
-        self.selected = None;
+        self.selected.clear();
         self.cursor = 0.0;
         self.bpm_text = None;
         self.loudness_text = None;

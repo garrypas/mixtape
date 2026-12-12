@@ -53,6 +53,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Music files are dragged onto either track, like in Audacity. Each dropped file becomes a **clip**.
 - A track can hold multiple clips placed one after another in time.
 - Clips can be dragged between tracks (1 → 2, 2 → 1) and along the timeline.
+- Dragging in a track's clip area (not on a clip's title bar or edge) draws a selection rectangle; every clip it touches is selected, on either track. Shift-click adds or removes a clip; Shift-drag adds to the selection. Dragging any selected clip's title bar moves all selected clips together, as one undo step; they change track together only if every clip still lands on a track. The cursor is placed by clicking, or by dragging in the ruler.
 - Clips on the same track must not overlap. If a drop (new file or moved clip) would overlap an existing clip on the target track, the drop is not allowed.
 - Clips on different tracks are expected to overlap in time; this is how tracks are mixed.
 - Clips are displayed as waveforms, as in Audacity.
