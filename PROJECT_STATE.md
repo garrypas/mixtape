@@ -23,6 +23,9 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Added in this round
 
+**Playhead follow (2026-12-12)**
+- While a mouse button is held during playback (dragging automation, turning a knob), the view no longer scrolls to follow the playhead; it catches up when the button is released.
+
 **Folding master lane (2026-12-12)**
 - The master volume lane folds away like the Color FX one (folded by default, showing the volume at the cursor).
 - Which folding rows are open is saved in the project (`open_lanes`), like lane heights: not an undo step, and projects without it open with both folded.

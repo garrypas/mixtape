@@ -355,7 +355,11 @@ impl App {
         {
             self.cursor = pos;
             self.play_cursor = pos;
-            self.view.follow(self.cursor);
+            // Don't scroll away while the mouse is held (editing automation, turning a knob):
+            // the view catches up with the playhead once it's released.
+            if !ctx.input(|i| i.pointer.any_down()) {
+                self.view.follow(self.cursor);
+            }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
         self.meter_clock += dt;

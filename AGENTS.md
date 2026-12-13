@@ -73,6 +73,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 
 - The user can position a cursor at any point in time.
 - Play, pause and stop.
+- During playback the view scrolls to follow the playhead, except while a mouse button is held (e.g. editing automation); it catches up once released.
 - Looping is not needed for now.
 
 ## Input formats
