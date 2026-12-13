@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-12. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-13. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 45 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 61 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
 
 ## Crates
@@ -22,6 +22,11 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+**Vinyl crackle and tape effect (2026-12-13)**
+- Clip tab: **Vinyl crackle** drop-down, Off or 1–5. Surface noise (low-passed, −66 to −45 dBFS RMS), short crisp clicks (2–30 a second) and the odd louder pop, added after the clip's loudness gain so it goes through the channel. Changing it doesn't restart the clip's voice.
+- Toolbar: **Tape Effect** drop-down (project-wide), Off or 1–5. Treble-tilted hiss (−64 to −43 dBFS RMS) added to the whole mix after the master volume, so it's heard in gaps between clips too.
+- Both off by default, undoable, saved in the project (older projects load with both off). Not yet listened to: levels are first guesses.
 
 **Playhead follow (2026-12-12)**
 - While a mouse button is held during playback (dragging automation, turning a knob), the view no longer scrolls to follow the playhead; it catches up when the button is released.

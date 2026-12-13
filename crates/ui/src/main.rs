@@ -17,7 +17,7 @@ use eframe::egui::{self, Key, RichText};
 
 use dj_core::{
     ClipId, ColorFx, CrossfaderCurve, DEFAULT_LOUDNESS_DB, EditError, Editor, EqMode, LaneRange,
-    LaneRef, Oversampling, SourceId, TrackParam,
+    LaneRef, MAX_EFFECT_LEVEL, Oversampling, SourceId, TrackParam,
 };
 use dj_engine::{METER_HZ, Meter, Player, Snapshot, SourceOpener};
 use dj_io::{Analysis, Ffmpeg, IoError, Settings, Waveform};
@@ -610,8 +610,8 @@ impl App {
 
             ui.separator();
             let p = self.editor.project();
-            let (old_mode, old_curve) = (p.eq_mode, p.crossfader_curve);
-            let (mut mode, mut curve) = (old_mode, old_curve);
+            let (old_mode, old_curve, old_hiss) = (p.eq_mode, p.crossfader_curve, p.tape_hiss);
+            let (mut mode, mut curve, mut hiss) = (old_mode, old_curve, old_hiss);
             egui::ComboBox::from_id_salt("eq_mode")
                 .selected_text(format!("EQ: {}", mode.label()))
                 .show_ui(ui, |ui| {
@@ -626,6 +626,11 @@ impl App {
                         ui.selectable_value(&mut curve, c, c.label());
                     }
                 });
+            level_combo(ui, "tape_hiss", "Tape Effect", &mut hiss)
+                .on_hover_text("Tape effect: hiss over the whole mix");
+            if hiss != old_hiss {
+                self.editor.set_tape_hiss(hiss);
+            }
             if mode != old_mode {
                 self.editor.set_eq_mode(mode);
             }
@@ -967,6 +972,13 @@ impl App {
                 }
             }
         });
+        let mut crackle = clip.vinyl_crackle;
+        level_combo(ui, "vinyl_crackle", "Vinyl crackle", &mut crackle)
+            .on_hover_text("Record surface noise, clicks and pops on this clip");
+        if crackle != clip.vinyl_crackle {
+            let r = self.editor.set_vinyl_crackle(id, crackle);
+            self.report(r);
+        }
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -1157,4 +1169,23 @@ pub(crate) fn fmt_bpm(b: f64) -> String {
 
 pub(crate) fn fmt_lane_value(range: &LaneRange, v: f64, fx: ColorFx) -> String {
     widgets::fmt_value(range, v, fx)
+}
+
+/// A drop-down for a 0 (Off) to [`MAX_EFFECT_LEVEL`] setting, labelled "`name`: level".
+fn level_combo(ui: &mut egui::Ui, id: &str, name: &str, level: &mut u8) -> egui::Response {
+    let text = |l: u8| {
+        if l == 0 {
+            "Off".to_string()
+        } else {
+            l.to_string()
+        }
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(format!("{name}: {}", text(*level)))
+        .show_ui(ui, |ui| {
+            for l in 0..=MAX_EFFECT_LEVEL {
+                ui.selectable_value(level, l, text(l));
+            }
+        })
+        .response
 }

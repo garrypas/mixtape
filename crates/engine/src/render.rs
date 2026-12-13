@@ -12,6 +12,7 @@ use crate::dsp::color::TrackColor;
 use crate::dsp::eq::TrackEq;
 use crate::dsp::resample::Resampler;
 use crate::dsp::stretch::Stretch;
+use crate::dsp::vintage::{Crackle, TapeHiss};
 use crate::source::{Feed, Reader, SourceOpener};
 
 /// What to render: a copy of the project and its sources at one moment.
@@ -46,6 +47,7 @@ struct Voice {
     next: u64,
     feed: Box<dyn Feed>,
     rs: Resampler,
+    crackle: Crackle,
 }
 
 impl Voice {
@@ -80,6 +82,7 @@ impl Voice {
             next: at,
             feed,
             rs,
+            crackle: Crackle::new(clip.id.0),
         }
     }
 
@@ -87,6 +90,15 @@ impl Voice {
         self.rs.process(self.feed.as_mut(), l, r);
         self.next += l.len() as u64;
     }
+}
+
+/// Whether a voice playing `a` can carry on playing `b` (settings that only add texture on top,
+/// like vinyl crackle, can change without restarting it).
+fn same_playback(a: &Clip, b: &Clip) -> bool {
+    Clip {
+        vinyl_crackle: b.vinyl_crackle,
+        ..a.clone()
+    } == *b
 }
 
 pub struct Renderer {
@@ -98,6 +110,7 @@ pub struct Renderer {
     voices: HashMap<ClipId, Voice>,
     eq: [TrackEq; 2],
     color: [TrackColor; 2],
+    hiss: TapeHiss,
     bufs: [[Vec<f32>; 2]; 2],
 }
 
@@ -111,6 +124,7 @@ impl Renderer {
             voices: HashMap::new(),
             eq: Default::default(),
             color: Default::default(),
+            hiss: TapeHiss::default(),
             bufs: std::array::from_fn(|_| [vec![0.0; BLOCK], vec![0.0; BLOCK]]),
         }
     }
@@ -133,6 +147,7 @@ impl Renderer {
         for c in &mut self.color {
             c.reset();
         }
+        self.hiss.reset();
     }
 
     /// Switch to an edited project. Clips that didn't change keep playing seamlessly.
@@ -190,10 +205,9 @@ impl Renderer {
                 if a >= b {
                     continue;
                 }
-                let stale = self
-                    .voices
-                    .get(&clip.id)
-                    .is_none_or(|v| v.next != a || v.clip != *clip || v.source != *src);
+                let stale = self.voices.get(&clip.id).is_none_or(|v| {
+                    v.next != a || !same_playback(&v.clip, clip) || v.source != *src
+                });
                 if stale {
                     let v = Voice::new(clip, src, self.opener.as_ref(), self.rate, a);
                     self.voices.insert(clip.id, v);
@@ -210,6 +224,9 @@ impl Renderer {
                         .chain(&mut r[i0..i1])
                         .for_each(|x| *x *= g);
                 }
+                // On the record, so it goes through the channel like the music.
+                v.crackle
+                    .process(clip.vinyl_crackle, rate, &mut l[i0..i1], &mut r[i0..i1]);
                 used.insert(clip.id);
             }
             let eq = &self.snap.eq;
@@ -236,6 +253,18 @@ impl Renderer {
             let gb = g0[1] + (g1[1] - g0[1]) * f;
             out[2 * i] = a[0][i] * ga + b[0][i] * gb;
             out[2 * i + 1] = a[1][i] * ga + b[1][i] * gb;
+        }
+        // The finished mix recorded to tape: hiss after the master volume.
+        if p.tape_hiss > 0 {
+            let [l, r] = &mut self.bufs[0];
+            let (l, r) = (&mut l[..n], &mut r[..n]);
+            l.fill(0.0);
+            r.fill(0.0);
+            self.hiss.process(p.tape_hiss, rate, l, r);
+            for i in 0..n {
+                out[2 * i] += l[i];
+                out[2 * i + 1] += r[i];
+            }
         }
         self.pos = f1;
     }
@@ -370,6 +399,31 @@ mod tests {
         e.set_loudness(c, -16.0).unwrap(); // −6 dB
         let out = render(&e, 44100, 1.0, 100);
         assert!((out[10] - 0.5 * 10f32.powf(-6.0 / 20.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn crackle_and_hiss_are_added_only_when_on() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        let c = e.add_clip(0, s, 1.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        let spread = |v: &[f32], a: usize, b: usize| {
+            let it = (a..b).map(|i| v[2 * i]);
+            it.clone().fold(f32::MIN, f32::max) - it.fold(f32::MAX, f32::min)
+        };
+        let out = render(&e, 44100, 0.0, 88200);
+        assert_eq!(spread(&out, 0, 40_000), 0.0);
+        assert_eq!(spread(&out, 50_000, 88_000), 0.0);
+        // Crackle only where the clip plays.
+        e.set_vinyl_crackle(c, 3).unwrap();
+        let out = render(&e, 44100, 0.0, 88200);
+        assert_eq!(spread(&out, 0, 40_000), 0.0);
+        assert!(spread(&out, 50_000, 88_000) > 0.0);
+        // Hiss everywhere.
+        e.set_vinyl_crackle(c, 0).unwrap();
+        e.set_tape_hiss(2);
+        let out = render(&e, 44100, 0.0, 88200);
+        assert!(spread(&out, 0, 40_000) > 0.0);
     }
 
     /// Clicks every 0.5 s of source time (from 0.25 s), 10 s at 44.1 kHz.

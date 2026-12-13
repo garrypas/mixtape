@@ -8,8 +8,8 @@ use crate::TIME_EPSILON;
 use crate::automation::LaneRange;
 use crate::mixer::{CrossfaderCurve, EqMode};
 use crate::project::{
-    Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, Oversampling, Project, Source,
-    SourceId,
+    Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, MAX_EFFECT_LEVEL, Oversampling,
+    Project, Source, SourceId,
 };
 
 /// Shortest clip a trim or split may leave behind (seconds).
@@ -270,6 +270,7 @@ impl Editor {
                 preserve_key: false,
                 oversampling: Oversampling::default(),
                 loudness_db: DEFAULT_LOUDNESS_DB,
+                vinyl_crackle: 0,
             };
             insert_clip(p, s, track, clip)?;
             Ok(id)
@@ -392,6 +393,11 @@ impl Editor {
         self.update_clip(id, |c| c.oversampling = o)
     }
 
+    /// Set a clip's vinyl crackle level, 0 (off) to [`MAX_EFFECT_LEVEL`] (higher is capped).
+    pub fn set_vinyl_crackle(&mut self, id: ClipId, level: u8) -> Result<(), EditError> {
+        self.update_clip(id, |c| c.vinyl_crackle = level.min(MAX_EFFECT_LEVEL))
+    }
+
     fn update_clip(&mut self, id: ClipId, f: impl FnOnce(&mut Clip)) -> Result<(), EditError> {
         self.edit(|p, s| {
             let (track, _) = p.find_clip(id).ok_or(EditError::UnknownClip)?;
@@ -449,6 +455,14 @@ impl Editor {
     pub fn set_eq_mode(&mut self, mode: EqMode) {
         let _ = self.edit(|p, _| {
             p.eq_mode = mode;
+            Ok(())
+        });
+    }
+
+    /// Set the project's tape hiss level, 0 (off) to [`MAX_EFFECT_LEVEL`] (higher is capped).
+    pub fn set_tape_hiss(&mut self, level: u8) {
+        let _ = self.edit(|p, _| {
+            p.tape_hiss = level.min(MAX_EFFECT_LEVEL);
             Ok(())
         });
     }

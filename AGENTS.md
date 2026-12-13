@@ -38,8 +38,8 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - `Player` runs the renderer on a render thread that fills a ring buffer. The audio callback only drains it and measures the meter; it never locks or allocates.
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
-- Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS).
-- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then master volume.
+- Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS), then vinyl crackle (`dsp::vintage`).
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then master volume, then tape hiss.
 - Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
@@ -148,6 +148,12 @@ MP3, FLAC, WAV, AIFF, M4A.
 - The selection is automatable. Its lane is under the master lane, in a folding row (see Timeline). The lane is stepped: points snap to one of the 4 effects, Dub Echo at the top to Filter at the bottom, equally spaced, and each holds until the next point.
 - The mixer's Color FX buttons highlight the effect at the cursor, so they follow the automation while playing. Choosing one writes a point at the cursor, like turning a knob.
 - Slope and resonance follow the Pioneer as closely as is known (see the `dj-mixer-eq` skill).
+
+### Vinyl crackle and tape effect
+
+- **Vinyl crackle** (per clip, in the Clip tab): a drop-down from 0 (off) to 5. Adds record surface noise, clicks and pops while the clip plays; it goes through the channel (EQ, Color, faders) like the music.
+- **Tape Effect** (project setting, in the toolbar): a drop-down from 0 (off) to 5. Adds tape hiss to the whole mix, after the master volume.
+- Both are off by default, saved in the project, undoable, not automatable, and apply to playback and export.
 
 ### Crossfader curve
 

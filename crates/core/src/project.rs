@@ -41,6 +41,9 @@ pub const DEFAULT_LOUDNESS_DB: f64 = -16.0;
 /// Range of loudness a clip can be set to (RMS dBFS).
 pub const LOUDNESS_RANGE_DB: (f64, f64) = (-60.0, 0.0);
 
+/// Highest level of the vinyl crackle and tape hiss settings (0 is off).
+pub const MAX_EFFECT_LEVEL: u8 = 5;
+
 fn default_loudness() -> f64 {
     DEFAULT_LOUDNESS_DB
 }
@@ -84,6 +87,9 @@ pub struct Clip {
     /// transparently, before the mixer: volume 0 dB means "at this loudness".
     #[serde(default = "default_loudness")]
     pub loudness_db: f64,
+    /// Vinyl crackle added to the clip: 0 (off) to [`MAX_EFFECT_LEVEL`].
+    #[serde(default)]
+    pub vinyl_crackle: u8,
 }
 
 impl Clip {
@@ -251,6 +257,9 @@ pub struct Project {
     /// Projects saved when it was a single choice load it as one point at the start.
     #[serde(default = "color_fx_lane", deserialize_with = "color_fx_from_either")]
     pub color_fx: Lane,
+    /// Tape hiss added to the whole mix: 0 (off) to [`MAX_EFFECT_LEVEL`].
+    #[serde(default)]
+    pub tape_hiss: u8,
     /// View setting, not an edit: kept as it is by undo and redo.
     #[serde(default)]
     pub lane_heights: LaneHeights,
@@ -269,6 +278,7 @@ impl Default for Project {
             eq_mode: EqMode::default(),
             crossfader_curve: CrossfaderCurve::default(),
             color_fx: color_fx_lane(),
+            tape_hiss: 0,
             lane_heights: LaneHeights::default(),
             open_lanes: Vec::new(),
         }
