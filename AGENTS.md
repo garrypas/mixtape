@@ -68,6 +68,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - **Trim:** shorten a clip from its start or end.
 - **Split:** cut a clip into two clips at a point in time.
 - Together these are used to extract the section of a song that's needed.
+- **Replace:** the Clip tab's "Replace…" button picks a different file (Finder / Explorer dialog) for the selected clip. It works like replacing a missing file (see Missing source files): the clip keeps its position, trims and settings, the overlap and shortening rules apply, and it can be undone.
 
 ## Transport
 

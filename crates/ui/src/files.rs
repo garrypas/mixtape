@@ -238,7 +238,8 @@ impl App {
         }
     }
 
-    /// Pick a replacement for a missing file, for one clip (`only`) or all its clips.
+    /// Pick a replacement file (for a missing file, or to swap a clip's file), for one clip
+    /// (`only`) or all the clips using `old`.
     pub fn choose_replacement(&mut self, ctx: &egui::Context, old: SourceId, only: Option<ClipId>) {
         let Some(src) = self.editor.source(old).cloned() else {
             return;
@@ -276,7 +277,7 @@ impl App {
             Ok(0) => {}
             Ok(n) => {
                 self.alert = Some(format!(
-                    "The replacement is shorter than the original. {n} clip{} played only the missing part and {} removed. Undo to try another file.",
+                    "The replacement is shorter than the original. {n} clip{} played only beyond its end and {} removed. Undo to try another file.",
                     if n == 1 { "" } else { "s" },
                     if n == 1 { "was" } else { "were" },
                 ))

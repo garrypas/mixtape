@@ -986,6 +986,19 @@ impl App {
                 self.split_selected();
             }
             if ui
+                .add_enabled(
+                    !self.replacing.values().any(|(old, _)| *old == src.id),
+                    egui::Button::new("⇄ Replace…"),
+                )
+                .on_hover_text(
+                    "Play a different file in this clip, keeping its position, trims and settings",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.choose_replacement(&ctx, src.id, Some(id));
+            }
+            if ui
                 .button("🗑 Delete")
                 .on_hover_text("Delete / Backspace")
                 .clicked()

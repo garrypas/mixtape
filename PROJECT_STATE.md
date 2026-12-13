@@ -23,6 +23,9 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 ## Added in this round
 
+**Replace a clip's file (2026-12-13)**
+- Clip tab: **⇄ Replace…** opens the system file dialog and plays the chosen file in the selected clip (only that clip, even if split parts share the file). Uses the missing-file replacement path: analysed first, then applied as one undo step; it keeps the clip's position, trims (same times within the new file), tempo and other settings, and is refused if it would overlap the next clip. The clip's BPM override, if any, carries over to the new file.
+
 **Vinyl crackle and tape effect (2026-12-13)**
 - Clip tab: **Vinyl crackle** drop-down, Off or 1–5. Surface noise (low-passed, −66 to −45 dBFS RMS), short crisp clicks (2–30 a second) and the odd louder pop, added after the clip's loudness gain so it goes through the channel. Changing it doesn't restart the clip's voice.
 - Toolbar: **Tape Effect** drop-down (project-wide), Off or 1–5. Treble-tilted hiss (−64 to −43 dBFS RMS) added to the whole mix after the master volume, so it's heard in gaps between clips too.
