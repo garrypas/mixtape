@@ -35,39 +35,167 @@ fn db(x: f64) -> f64 {
 
 // ------------------------------------------------------------------ Vinyl crackle
 
-/// Per level 1..=5: (surface noise RMS dBFS, clicks per second, pops per second).
-const CRACKLE: [(f64, f64, f64); 5] = [
-    (-66.0, 2.0, 0.1),
-    (-60.0, 5.0, 0.25),
-    (-55.0, 10.0, 0.5),
-    (-50.0, 18.0, 0.9),
-    (-45.0, 30.0, 1.5),
+/// A record in good condition with some wear, per level 1..=5.
+struct Wear {
+    /// Surface noise RMS, dBFS.
+    surface_db: f64,
+    /// Average fine ticks per second (they come in clusters, so the rate wanders).
+    ticks: f64,
+    /// Scale of the fine ticks' loudness.
+    tick_scale: f64,
+    /// Dust specks: each ticks once per revolution until it's knocked off.
+    specks: usize,
+    /// Louder pops per second (a scratch or a bigger bit of dust).
+    pops: f64,
+}
+
+const WEAR: [Wear; 5] = [
+    Wear {
+        surface_db: -76.0,
+        ticks: 3.0,
+        tick_scale: 0.5,
+        specks: 1,
+        pops: 0.01,
+    },
+    Wear {
+        surface_db: -72.0,
+        ticks: 6.0,
+        tick_scale: 0.65,
+        specks: 1,
+        pops: 0.02,
+    },
+    Wear {
+        surface_db: -68.0,
+        ticks: 11.0,
+        tick_scale: 0.8,
+        specks: 2,
+        pops: 0.04,
+    },
+    Wear {
+        surface_db: -64.0,
+        ticks: 18.0,
+        tick_scale: 0.9,
+        specks: 3,
+        pops: 0.06,
+    },
+    Wear {
+        surface_db: -60.0,
+        ticks: 28.0,
+        tick_scale: 1.0,
+        specks: 4,
+        pops: 0.1,
+    },
 ];
 
-/// A record's surface: a bed of soft, dull noise, short crisp clicks and the odd louder pop.
+/// One revolution at 33⅓ rpm, in seconds.
+const REVOLUTION: f64 = 1.8;
+/// Control-rate updates (cluster rate, rotation wobble) every this many frames.
+const CONTROL: u32 = 64;
+
+/// A dust speck: where in the revolution it sits, how loud it is, how long it lasts.
+#[derive(Clone, Copy, Default)]
+struct Speck {
+    phase: f64,
+    amp: f64,
+    /// Revolutions left. 0 = empty slot (waiting for new dust).
+    left: u32,
+    /// Its stereo spread (fixed: it's one spot on the groove wall).
+    side: f64,
+}
+
+/// A two-pole resonator per channel: the stylus and cartridge ringing briefly after a tick.
+#[derive(Clone, Copy, Default)]
+struct Ring {
+    y1: [f64; 2],
+    y2: [f64; 2],
+    a1: f64,
+    a2: f64,
+    norm: f64,
+}
+
+impl Ring {
+    fn tune(&mut self, hz: f64, tau: f64, rate: f64) {
+        let w = 2.0 * std::f64::consts::PI * hz.min(0.4 * rate) / rate;
+        let r = (-1.0 / (tau * rate)).exp();
+        self.a1 = 2.0 * r * w.cos();
+        self.a2 = -r * r;
+        self.norm = w.sin();
+    }
+
+    #[inline]
+    fn step(&mut self, c: usize, x: f64) -> f64 {
+        let y = self.a1 * self.y1[c] + self.a2 * self.y2[c] + x * self.norm;
+        self.y2[c] = self.y1[c];
+        self.y1[c] = y;
+        y
+    }
+}
+
+/// The surface of a well-kept record that has been played a fair bit: a very quiet bed of
+/// noise that swells slightly with each revolution, fine ticks that come in little clusters
+/// (most of them tiny), a few dust specks that tick once per revolution until they're knocked
+/// off, and the rare louder pop. Ticks ring briefly like a stylus would, with a different mix
+/// in each channel (dust sits on one groove wall or the other).
 #[derive(Clone)]
 pub(crate) struct Crackle {
     rng: Rng,
-    /// Surface noise low-pass state, per channel.
-    lp: [f64; 2],
-    /// Current click: envelope, decay per sample, stereo balance.
-    env: f64,
-    decay: f64,
-    pan: f64,
-    /// High-pass state of the click (one-pole low-pass subtracted), per channel.
-    hp: [f64; 2],
+    /// Frames since the start, for the rotation.
+    frame: u64,
+    control: u32,
+    /// Cluster rate multiplier: current and the value it's moving to.
+    cluster: f64,
+    cluster_to: f64,
+    specks: [Speck; 4],
+    ring: Ring,
+    /// Surface noise filter states per channel: high-pass (as a low-pass subtracted), low-pass.
+    s_hp: [f64; 2],
+    s_lp: [f64; 2],
+    /// Cartridge roll-off and tick high-pass states per channel.
+    out_lp: [f64; 2],
+    t_hp: [f64; 2],
 }
 
 impl Crackle {
     pub fn new(seed: u64) -> Self {
-        Crackle {
+        let mut c = Crackle {
             rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
-            lp: [0.0; 2],
-            env: 0.0,
-            decay: 0.0,
-            pan: 0.0,
-            hp: [0.0; 2],
+            frame: 0,
+            control: 0,
+            cluster: 1.0,
+            cluster_to: 1.0,
+            specks: [Speck::default(); 4],
+            ring: Ring::default(),
+            s_hp: [0.0; 2],
+            s_lp: [0.0; 2],
+            out_lp: [0.0; 2],
+            t_hp: [0.0; 2],
+        };
+        for i in 0..c.specks.len() {
+            c.specks[i] = c.new_speck();
         }
+        c
+    }
+
+    fn new_speck(&mut self) -> Speck {
+        Speck {
+            phase: self.rng.unit(),
+            amp: 0.006 + 0.014 * self.rng.unit(),
+            left: 6 + (self.rng.unit() * 30.0) as u32,
+            side: self.rng.next() * 0.8,
+        }
+    }
+
+    /// Fine tick size: mostly tiny, now and then bigger (a power law, capped).
+    fn tick_amp(&mut self) -> f64 {
+        let u = self.rng.unit().max(1e-4);
+        (0.0012 * u.powf(-0.6)).min(0.03)
+    }
+
+    /// Start a tick: `amp` peak, ringing at `hz` for `tau` seconds, `side` = −1..1 stereo spread.
+    fn tick(&mut self, amp: f64, hz: f64, tau: f64, side: f64, rate: f64) -> [f64; 2] {
+        self.ring.tune(hz, tau, rate);
+        let s = if self.rng.next() < 0.0 { -amp } else { amp };
+        [s * (1.0 + side), s * (1.0 - side)]
     }
 
     /// Add crackle at `level` (0 = off) to a block in place.
@@ -75,45 +203,89 @@ impl Crackle {
         if level == 0 {
             return;
         }
-        let (noise_db, clicks, pops) = CRACKLE[(level.min(5) - 1) as usize];
-        // Low-passed white noise at 2 kHz keeps about a fifth of its power at 44.1/48 kHz;
-        // white noise in −1..1 has RMS 1/√3.
-        let a_lp = one_pole(2_000.0, rate);
-        let noise_gain = db(noise_db) * 3f64.sqrt() * (2.0 / a_lp).sqrt();
-        let a_hp = one_pole(700.0, rate);
-        let (p_click, p_pop) = (clicks / rate, pops / rate);
+        let w = &WEAR[(level.min(5) - 1) as usize];
+        // Surface noise: band-limited to about 400 Hz – 5 kHz. White noise in −1..1 has RMS
+        // 1/√3, and the band keeps roughly 2·(5000 − 400)/rate of its power.
+        let (a_shp, a_slp) = (one_pole(400.0, rate), one_pole(5_000.0, rate));
+        let band = (2.0 * 4_600.0 / rate).min(1.0);
+        let surface = db(w.surface_db) * 3f64.sqrt() / band.sqrt();
+        let a_out = one_pole(14_000.0_f64.min(0.45 * rate), rate);
+        let a_thp = one_pole(250.0, rate);
+        let rev_frames = REVOLUTION * rate;
+        let mut swell = 1.0;
         for (lv, rv) in l.iter_mut().zip(r.iter_mut()) {
-            // New click or pop?
-            let u = self.rng.unit();
-            if u < p_pop {
-                self.env = 0.25 + 0.35 * self.rng.unit();
-                self.decay = (-1.0 / (0.0015 * rate)).exp();
-                self.pan = self.rng.next() * 0.3;
-            } else if u < p_pop + p_click {
-                let a = self.rng.unit();
-                self.env = 0.02 + 0.12 * a * a;
-                self.decay = (-1.0 / (0.0002 * rate)).exp();
-                self.pan = self.rng.next() * 0.6;
+            if self.control == 0 {
+                self.control = CONTROL;
+                // Clusters: the tick rate drifts between about a quarter and three times
+                // the average, picking a new target every quarter second or so.
+                if self.rng.unit() < CONTROL as f64 / (0.25 * rate) {
+                    self.cluster_to = (1.3 * self.rng.next()).exp();
+                }
+                self.cluster += 0.05 * (self.cluster_to - self.cluster);
+                let turn = (self.frame as f64 / rev_frames).fract();
+                swell = 1.0 + 0.18 * (2.0 * std::f64::consts::PI * turn).sin();
             }
-            let burst = if self.env > 1e-5 {
-                let b = self.env * self.rng.next();
-                self.env *= self.decay;
-                b
-            } else {
-                0.0
-            };
+            self.control -= 1;
+
+            let mut x = [0.0f64; 2];
+            // Fine ticks.
+            if self.rng.unit() < w.ticks * self.cluster / rate / 1.4 {
+                let amp = self.tick_amp() * w.tick_scale;
+                let hz = 3_000.0 + 6_000.0 * self.rng.unit();
+                let tau = 0.00004 + 0.0001 * self.rng.unit();
+                let side = self.rng.next() * 0.7;
+                x = self.tick(amp, hz, tau, side, rate);
+            }
+            // Dust specks, once per revolution.
+            let turn0 = (self.frame as f64 / rev_frames).fract();
+            let turn1 = ((self.frame + 1) as f64 / rev_frames).fract();
+            for i in 0..self.specks.len() {
+                let sp = self.specks[i];
+                let crossed = if turn1 >= turn0 {
+                    turn0 <= sp.phase && sp.phase < turn1
+                } else {
+                    sp.phase >= turn0 || sp.phase < turn1
+                };
+                if !crossed {
+                    continue;
+                }
+                if i < w.specks && sp.left > 0 {
+                    // Not quite the same every time; sometimes the stylus misses it.
+                    if self.rng.unit() > 0.12 {
+                        let amp = sp.amp * (0.7 + 0.6 * self.rng.unit()) * w.tick_scale;
+                        let hz = 2_500.0 + 2_000.0 * self.rng.unit();
+                        x = self.tick(amp, hz, 0.00012, sp.side, rate);
+                    }
+                    self.specks[i].left -= 1;
+                } else if self.rng.unit() < 0.08 {
+                    // New dust lands (somewhere else in the revolution).
+                    self.specks[i] = self.new_speck();
+                }
+            }
+            // The rare louder pop: lower and longer.
+            if self.rng.unit() < w.pops / rate {
+                let amp = (0.02 + 0.04 * self.rng.unit()) * w.tick_scale;
+                let side = self.rng.next() * 0.5;
+                let hz = 1_200.0 + 1_300.0 * self.rng.unit();
+                x = self.tick(amp, hz, 0.0004, side, rate);
+            }
+
             let mut out = [0.0; 2];
             for (c, o) in out.iter_mut().enumerate() {
-                self.lp[c] += a_lp * (self.rng.next() * noise_gain - self.lp[c]);
-                let side = if c == 0 {
-                    1.0 - self.pan
-                } else {
-                    1.0 + self.pan
-                };
-                let x = burst * side;
-                self.hp[c] += a_hp * (x - self.hp[c]);
-                *o = self.lp[c] + (x - self.hp[c]);
+                // Partly shared between the channels, as from the same groove.
+                let n =
+                    0.6 * self.rng.next() + 0.4 * if c == 0 { 1.0 } else { -1.0 } * self.rng.next();
+                self.s_lp[c] += a_slp * (n * surface * swell - self.s_lp[c]);
+                self.s_hp[c] += a_shp * (self.s_lp[c] - self.s_hp[c]);
+                let bed = self.s_lp[c] - self.s_hp[c];
+                // The tick's edge plus its ringing, high-passed (no thump).
+                let t = 0.5 * x[c] + self.ring.step(c, x[c]);
+                self.t_hp[c] += a_thp * (t - self.t_hp[c]);
+                let y = bed + (t - self.t_hp[c]);
+                self.out_lp[c] += a_out * (y - self.out_lp[c]);
+                *o = self.out_lp[c];
             }
+            self.frame += 1;
             *lv += out[0] as f32;
             *rv += out[1] as f32;
         }
