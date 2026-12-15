@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-13. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-15. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -22,6 +22,11 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+**Automation moves with clips (2026-12-15)**
+- When a clip move (one clip or a selection) has automation under it, a dialog asks: **Move automation**, **Clips only** or **Cancel**. With no automation under the clips, it doesn't ask.
+- Moved: on each moved clip's track, that track's lanes (Volume, EQ, Color) from the start of its first moved clip to the end of its last; and the shared lanes (Crossfader, Master, Color FX) over the span of all moved clips. If the clips change track, their track automation goes to the new track's lanes. One undo step.
+- The moved block replaces the automation where it lands, and the lane keeps its values outside both ranges: points are added at the block's edges (and 1 ms outside it) only where needed to hold the shape.
 
 **Replace a clip's file (2026-12-13)**
 - Clip tab: **⇄ Replace…** opens the system file dialog and plays the chosen file in the selected clip (only that clip, even if split parts share the file). Uses the missing-file replacement path: analysed first, then applied as one undo step; it keeps the clip's position, trims (same times within the new file), tempo and other settings, and is refused if it would overlap the next clip. The clip's BPM override, if any, carries over to the new file.

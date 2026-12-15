@@ -1119,8 +1119,13 @@ impl App {
                 ..
             } => {
                 if ok {
-                    let r = self.editor.move_clips(&group_moves(&group, dt, dtrack));
-                    self.report(r);
+                    let moves = group_moves(&group, dt, dtrack);
+                    if self.editor.automation_under(&moves) {
+                        self.move_prompt = Some(moves); // asked in App::move_prompt_modal
+                    } else {
+                        let r = self.editor.move_clips(&moves);
+                        self.report(r);
+                    }
                 }
                 // An invalid drop is simply not allowed: the clip stays where it was.
             }

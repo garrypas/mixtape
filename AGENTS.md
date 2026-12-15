@@ -33,8 +33,8 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
 
 - `crates/core/src/`
   - `project.rs`: `Project`, `Source`, `Clip`, `Track`, ids, `Oversampling`, `LaneRef`/`TrackParam`, lane heights.
-  - `editor.rs`: `Editor`, the only way to change a project; editing rules (overlaps, shortening) and undo/redo; `EditError`.
-  - `automation.rs`: `Lane`, `AutoPoint`, `LaneRange` (linear interpolation; stepped for Color FX).
+  - `editor.rs`: `Editor`, the only way to change a project; editing rules (overlaps, shortening), moving automation with clips, and undo/redo; `EditError`.
+  - `automation.rs`: `Lane`, `AutoPoint`, `LaneRange` (linear interpolation; stepped for Color FX); `Block` (`Lane::lift`/`place`, moving automation with clips).
   - `mixer.rs`: EQ modes/bands/settings, shelf slopes, crossfader curves, `ColorFx` and its parameter maths, gain maths.
 - `crates/engine/src/`
   - `render.rs`: `Snapshot` and `Renderer`, the whole signal chain (shared by playback and export).
@@ -90,7 +90,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Music files are dragged onto either track, like in Audacity. Each dropped file becomes a **clip**.
 - A track can hold multiple clips placed one after another in time.
 - Clips can be dragged between tracks (1 → 2, 2 → 1) and along the timeline.
-- Dragging in a track's clip area (not on a clip's title bar or edge) draws a selection rectangle; every clip it touches is selected, on either track. Shift-click adds or removes a clip; Shift-drag adds to the selection. Dragging any selected clip's title bar moves all selected clips together, as one undo step; they change track together only if every clip still lands on a track. The cursor is placed by clicking, or by dragging in the ruler.
+- Dragging in a track's clip area (not on a clip's title bar or edge) draws a selection rectangle; every clip it touches is selected, on either track. Shift-click adds or removes a clip; Shift-drag adds to the selection. Dragging any selected clip's title bar moves all selected clips together, as one undo step; they change track together only if every clip still lands on a track. If there is automation under the moved clips, the user is asked whether it moves with them (see Moving automation with clips). The cursor is placed by clicking, or by dragging in the ruler.
 - Clips on the same track must not overlap. If a drop (new file or moved clip) would overlap an existing clip on the target track, the drop is not allowed.
 - Clips on different tracks are expected to overlap in time; this is how tracks are mixed.
 - Clips are displayed as waveforms, as in Audacity.
@@ -143,6 +143,7 @@ MP3, FLAC, WAV, AIFF, M4A.
   - Clicking on the automation line (crosshair cursor), or double-clicking anywhere in a lane, adds a point. A plain click elsewhere doesn't.
   - Clicking a point selects it; dragging it moves it, with a vertical guide line through every track to line it up. Right-click or double-click deletes a point.
   - Delete/Backspace removes the selected points as one undo step.
+- **Moving automation with clips:** when moved clips have automation under them, the user is asked (Move automation / Clips only / Cancel); with none, no prompt. On each moved clip's track, the track's lanes between its first moved clip's start and its last's end move with them (to the other track if they change track); the shared lanes (crossfader, master, Color FX) move over the span of all the moved clips. The moved block replaces what's under its destination; automation outside these ranges keeps its values. One undo step.
 - Automatable parameters:
   - Crossfader (track 1 ↔ track 2)
   - Volume fader, per track (0–10)

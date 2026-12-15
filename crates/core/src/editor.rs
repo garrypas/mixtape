@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use crate::TIME_EPSILON;
 use crate::automation::LaneRange;
-use crate::mixer::{CrossfaderCurve, EqMode};
+use crate::mixer::{CrossfaderCurve, EqBand, EqMode};
 use crate::project::{
     Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, MAX_EFFECT_LEVEL, Oversampling,
-    Project, Source, SourceId,
+    Project, Source, SourceId, TrackParam,
 };
 
 /// Shortest clip a trim or split may leave behind (seconds).
@@ -302,6 +302,40 @@ impl Editor {
         apply_moves(&mut self.project.clone(), &self.sources, moves).is_ok()
     }
 
+    /// Is there automation under the clips [`Editor::move_clips_with_automation`] would move
+    /// with them?
+    pub fn automation_under(&self, moves: &[(ClipId, usize, f64)]) -> bool {
+        automation_moves(&self.project, &self.sources, moves)
+            .iter()
+            .any(|m| !self.project.lane(m.from).points_in(m.t0, m.t1).is_empty())
+    }
+
+    /// Like [`Editor::move_clips`], also moving the automation under the clips, as one undo
+    /// step. On each moved clip's track, the track's lanes between the start of its first
+    /// moved clip and the end of its last move with them (to the new track if the clips change
+    /// track); the shared lanes (crossfader, master volume, Color FX) do the same over the
+    /// span of all the moved clips. Automation outside those ranges stays where it is.
+    /// The moves must all shift by the same time, and clips from one track to the same track.
+    pub fn move_clips_with_automation(
+        &mut self,
+        moves: &[(ClipId, usize, f64)],
+    ) -> Result<(), EditError> {
+        self.edit(|p, s| {
+            let plan = automation_moves(p, s, moves);
+            apply_moves(p, s, moves)?;
+            let blocks: Vec<_> = plan
+                .iter()
+                .map(|m| p.lane_mut(m.from).lift(m.t0, m.t1))
+                .collect();
+            for (m, b) in plan.iter().zip(blocks) {
+                if let Some(b) = b {
+                    p.lane_mut(m.to).place(m.t0 + m.shift, &b);
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn delete_clip(&mut self, id: ClipId) -> Result<(), EditError> {
         self.edit(|p, _| take_clip(p, id).map(|_| ()))
     }
@@ -583,6 +617,69 @@ fn apply_moves(
         .try_for_each(|(track, clip)| insert_clip(p, s, track, clip))
 }
 
+/// A range of one lane's automation that moves with a group of clips.
+struct LaneMove {
+    from: LaneRef,
+    t0: f64,
+    t1: f64,
+    to: LaneRef,
+    shift: f64,
+}
+
+fn track_params() -> impl Iterator<Item = TrackParam> {
+    [TrackParam::Volume, TrackParam::Filter]
+        .into_iter()
+        .chain(EqBand::ALL.map(TrackParam::Eq))
+}
+
+/// The automation that moves with `moves` (see [`Editor::move_clips_with_automation`]).
+fn automation_moves(p: &Project, s: &Sources, moves: &[(ClipId, usize, f64)]) -> Vec<LaneMove> {
+    // Per source track: (span start, span end, destination track, shift).
+    let mut tracks: BTreeMap<usize, (f64, f64, usize, f64)> = BTreeMap::new();
+    for &(id, to, start) in moves {
+        let Some((tr, i)) = p.find_clip(id) else {
+            continue;
+        };
+        let c = &p.tracks[tr].clips[i];
+        let (a, b) = (c.timeline_start, c.timeline_end(&s[&c.source]));
+        let e = tracks.entry(tr).or_insert((a, b, to, start.max(0.0) - a));
+        e.0 = e.0.min(a);
+        e.1 = e.1.max(b);
+    }
+    let mut out = Vec::new();
+    for (&tr, &(t0, t1, to, shift)) in &tracks {
+        if shift.abs() < TIME_EPSILON && to == tr {
+            continue;
+        }
+        for param in track_params() {
+            out.push(LaneMove {
+                from: LaneRef::Track(tr, param),
+                t0,
+                t1,
+                to: LaneRef::Track(to, param),
+                shift,
+            });
+        }
+    }
+    let span = tracks
+        .values()
+        .fold(None, |acc: Option<(f64, f64, f64)>, &(a, b, _, sh)| {
+            Some(acc.map_or((a, b, sh), |(x, y, sh)| (x.min(a), y.max(b), sh)))
+        });
+    if let Some((t0, t1, shift)) = span.filter(|s| s.2.abs() >= TIME_EPSILON) {
+        for lane in [LaneRef::Crossfader, LaneRef::MasterVolume, LaneRef::ColorFx] {
+            out.push(LaneMove {
+                from: lane,
+                t0,
+                t1,
+                to: lane,
+                shift,
+            });
+        }
+    }
+    out
+}
+
 /// Insert keeping the track sorted, or fail if it would overlap.
 fn insert_clip(p: &mut Project, s: &Sources, track: usize, clip: Clip) -> Result<(), EditError> {
     let end = clip.timeline_end(&s[&clip.source]);
@@ -624,6 +721,44 @@ mod tests {
         let mut e = Editor::new();
         let s = e.add_source("song.wav".into(), dur, 44100, 2);
         (e, s)
+    }
+
+    #[test]
+    fn automation_moves_with_clips() {
+        let (mut e, s) = editor_with_source(5.0);
+        let a = e.add_clip(0, s, 5.0).unwrap();
+        let vol = LaneRef::Track(0, TrackParam::Volume);
+        let moves = [(a, 0, 20.0)];
+        e.set_lane_point(vol, 1.0, 5.0);
+        assert!(!e.automation_under(&moves));
+        e.set_lane_point(vol, 7.0, 2.0);
+        e.set_lane_point(LaneRef::Crossfader, 12.0, 0.5);
+        e.set_lane_point(LaneRef::MasterVolume, 8.0, -6.0);
+        assert!(e.automation_under(&moves));
+        e.move_clips_with_automation(&moves).unwrap();
+        let p = e.project();
+        assert_eq!(p.clip(a).unwrap().timeline_start, 20.0);
+        assert_eq!(p.lane(vol).value_at(22.0), 2.0);
+        assert_eq!(p.lane(vol).value_at(1.0), 5.0); // outside the clip: unchanged
+        assert_eq!(p.lane(LaneRef::MasterVolume).value_at(23.0), -6.0);
+        assert_eq!(p.lane(LaneRef::Crossfader).points.len(), 1); // outside the range
+        e.undo();
+        assert_eq!(e.project().lane(vol).points.len(), 2);
+    }
+
+    #[test]
+    fn track_automation_follows_clips_to_the_other_track() {
+        let (mut e, s) = editor_with_source(5.0);
+        let a = e.add_clip(0, s, 5.0).unwrap();
+        let eq = |t| LaneRef::Track(t, TrackParam::Eq(EqBand::Mid));
+        e.set_lane_point(eq(0), 7.0, -12.0);
+        let moves = [(a, 1, 5.0)];
+        assert!(e.automation_under(&moves));
+        e.move_clips_with_automation(&moves).unwrap();
+        assert_eq!(e.project().lane(eq(1)).value_at(7.0), -12.0);
+        assert_eq!(e.project().lane(eq(1)).value_at(20.0), 0.0);
+        // The old track keeps its value outside the range (a lone point holds everywhere).
+        assert_eq!(e.project().lane(eq(0)).value_at(20.0), -12.0);
     }
 
     #[test]

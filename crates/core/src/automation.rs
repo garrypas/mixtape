@@ -197,6 +197,75 @@ impl Lane {
     }
 }
 
+/// Gap between a moved block of automation and the automation it lands next to, so the
+/// value outside the block is kept up to its edge (seconds).
+pub const BLOCK_EDGE: f64 = 0.001;
+
+/// A block of automation lifted out of a lane by [`Lane::lift`], to be put back elsewhere
+/// with [`Lane::place`]. Times are relative to the block's start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    len: f64,
+    /// The lane's values at the block's start and end, so it keeps its shape when moved.
+    start: f64,
+    end: f64,
+    points: Vec<AutoPoint>,
+}
+
+impl Lane {
+    /// Remove the automation between `t0` and `t1` and return it, or `None` (changing nothing)
+    /// if no points lie in that range. The lane keeps its values outside the range.
+    pub fn lift(&mut self, t0: f64, t1: f64) -> Option<Block> {
+        let r = self.points_in(t0, t1);
+        if r.is_empty() {
+            return None;
+        }
+        let (start, end) = (self.value_at(t0), self.value_at(t1));
+        let points = self
+            .points
+            .drain(r)
+            .map(|p| AutoPoint {
+                time: p.time - t0,
+                value: p.value,
+            })
+            .collect();
+        self.ensure(t0, start);
+        self.ensure(t1, end);
+        Some(Block {
+            len: t1 - t0,
+            start,
+            end,
+            points,
+        })
+    }
+
+    /// Put a lifted block at `t0`, replacing the automation under it. The lane keeps its values
+    /// outside the block.
+    pub fn place(&mut self, t0: f64, block: &Block) {
+        let t1 = t0 + block.len;
+        let (a, b) = (t0 - BLOCK_EDGE, t1 + BLOCK_EDGE);
+        let (before, after) = (self.value_at(a), self.value_at(b));
+        let r = self.points_in(a, b);
+        self.points.drain(r);
+        for p in &block.points {
+            self.set_point(t0 + p.time, p.value);
+        }
+        self.ensure(t0, block.start);
+        self.ensure(t1, block.end);
+        if a >= 0.0 {
+            self.ensure(a, before);
+        }
+        self.ensure(b, after);
+    }
+
+    /// Add a point at `time` only if the lane doesn't already have `value` there.
+    fn ensure(&mut self, time: f64, value: f64) {
+        if (self.value_at(time) - value).abs() > 1e-9 {
+            self.set_point(time, value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +324,56 @@ mod tests {
         l.set_point(2.0, 0.0);
         l.move_point(0, 5.0, 3.0);
         assert!(l.points[0].time < l.points[1].time);
+    }
+
+    #[test]
+    fn lift_and_place_moves_a_block() {
+        let mut l = Lane::new(LaneRange::EQ);
+        for (t, v) in [(0.0, 0.0), (6.0, -10.0), (8.0, 10.0), (20.0, 0.0)] {
+            l.set_point(t, v);
+        }
+        let outside: Vec<f64> = [1.0, 4.0, 12.0, 15.0, 19.0]
+            .iter()
+            .map(|&t| l.value_at(t))
+            .collect();
+        let inside: Vec<f64> = [5.0, 6.0, 7.0, 8.0, 10.0]
+            .iter()
+            .map(|&t| l.value_at(t))
+            .collect();
+        let b = l.lift(5.0, 10.0).unwrap();
+        // Outside the lifted range nothing changes.
+        for (t, v) in [1.0, 4.0, 12.0, 15.0, 19.0].iter().zip(&outside) {
+            assert!((l.value_at(*t) - v).abs() < 1e-9);
+        }
+        l.place(35.0, &b);
+        for (t, v) in [35.0, 36.0, 37.0, 38.0, 40.0].iter().zip(&inside) {
+            assert!((l.value_at(*t) - v).abs() < 1e-9, "at {t}");
+        }
+        // The automation around the destination keeps its value up to the block's edge.
+        assert!((l.value_at(34.0)).abs() < 1e-9);
+        assert!((l.value_at(46.0)).abs() < 1e-9);
+        assert!(l.points.windows(2).all(|w| w[0].time < w[1].time));
+    }
+
+    #[test]
+    fn lift_without_points_changes_nothing() {
+        let mut l = Lane::new(LaneRange::EQ);
+        l.set_point(1.0, 3.0);
+        let before = l.clone();
+        assert!(l.lift(2.0, 5.0).is_none());
+        assert_eq!(l, before);
+    }
+
+    #[test]
+    fn small_move_overlapping_itself() {
+        let mut l = Lane::new(LaneRange::EQ);
+        for (t, v) in [(5.0, 4.0), (7.0, -4.0), (10.0, 4.0)] {
+            l.set_point(t, v);
+        }
+        let b = l.lift(5.0, 10.0).unwrap();
+        l.place(6.0, &b);
+        assert!((l.value_at(6.0) - 4.0).abs() < 1e-9);
+        assert!((l.value_at(8.0) + 4.0).abs() < 1e-9);
+        assert!((l.value_at(11.0) - 4.0).abs() < 1e-9);
     }
 }

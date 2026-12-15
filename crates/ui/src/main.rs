@@ -123,6 +123,9 @@ pub struct App {
     keep_bpm: HashSet<SourceId>,
     /// Sources whose files can't be found.
     missing: HashSet<SourceId>,
+    /// A clip move waiting for the user to say whether the automation under the clips moves
+    /// with them: (clip, track, timeline start) for each clip.
+    move_prompt: Option<Vec<(ClipId, usize, f64)>>,
     /// Replacement source → (missing source, only this clip).
     replacing: HashMap<SourceId, (SourceId, Option<ClipId>)>,
 
@@ -178,6 +181,7 @@ impl App {
             title: String::new(),
             keep_bpm: HashSet::new(),
             missing: HashSet::new(),
+            move_prompt: None,
             replacing: HashMap::new(),
             settings,
             ffmpeg,
@@ -1096,6 +1100,43 @@ impl App {
         }
     }
 
+    /// Asks whether a clip move takes the automation under the clips with it.
+    fn move_prompt_modal(&mut self, ctx: &egui::Context) {
+        let Some(moves) = self.move_prompt.clone() else {
+            return;
+        };
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("move_automation")).show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.heading("Move automation too?");
+            ui.add_space(4.0);
+            ui.label("There is automation under the clips. Move it with them?");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Move automation").clicked() || ui.input(|i| i.key_pressed(Key::Enter))
+                {
+                    choice = Some(1);
+                }
+                if ui.button("Clips only").clicked() {
+                    choice = Some(2);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    choice = Some(0);
+                }
+            });
+        });
+        let Some(choice) = choice else {
+            return;
+        };
+        self.move_prompt = None;
+        let r = match choice {
+            1 => self.editor.move_clips_with_automation(&moves),
+            2 => self.editor.move_clips(&moves),
+            _ => Ok(()),
+        };
+        self.report(r);
+    }
+
     fn alert_modal(&mut self, ctx: &egui::Context) {
         let Some(msg) = self.alert.clone() else {
             return;
@@ -1129,6 +1170,7 @@ impl eframe::App for App {
         let modal_open = self.alert.is_some()
             || self.info.is_some()
             || self.pending.is_some()
+            || self.move_prompt.is_some()
             || self.export_dialog.is_some()
             || self.export_job.is_some();
         if !modal_open {
@@ -1165,6 +1207,7 @@ impl eframe::App for App {
         self.export_window(&ctx);
         self.unsaved_modal(&ctx);
         self.info_modal(&ctx);
+        self.move_prompt_modal(&ctx);
         self.alert_modal(&ctx);
     }
 }
