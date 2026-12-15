@@ -27,6 +27,43 @@ Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `e
 - Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/mixtape.iss](packaging/windows/mixtape.iss)) and publishes them as a GitHub release. macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
 - App icon: a cassette tape, drawn by [packaging/icon/make_icon.py](packaging/icon/make_icon.py) (numpy only). It writes `icon.png` (window icon, embedded in the binary), `icon.icns` (macOS bundle) and `icon.ico` (Windows exe via `crates/ui/build.rs`, and the installer). Edit the script and rerun it to change the icon; commit the generated files.
 
+### Code map
+
+Read this instead of scanning the code. Keep it current: add, rename or re-describe files here in the same change.
+
+- `crates/core/src/`
+  - `project.rs`: `Project`, `Source`, `Clip`, `Track`, ids, `Oversampling`, `LaneRef`/`TrackParam`, lane heights.
+  - `editor.rs`: `Editor`, the only way to change a project; editing rules (overlaps, shortening) and undo/redo; `EditError`.
+  - `automation.rs`: `Lane`, `AutoPoint`, `LaneRange` (linear interpolation; stepped for Color FX).
+  - `mixer.rs`: EQ modes/bands/settings, shelf slopes, crossfader curves, `ColorFx` and its parameter maths, gain maths.
+- `crates/engine/src/`
+  - `render.rs`: `Snapshot` and `Renderer`, the whole signal chain (shared by playback and export).
+  - `player.rs`: `Player`, render thread + ring buffer + lock-free audio callback.
+  - `source.rs`: `AudioSource`/`SourceOpener` traits (io plugs in its decoder).
+  - `meter.rs`: meter measurement and behaviour.
+  - `dsp/`: `resample.rs` (windowed sinc), `stretch.rs` (phase vocoder), `eq.rs` (RBJ biquads), `filter.rs` (Color Filter, SVF), `color.rs` (Dub Echo, Sweep, Noise), `vintage.rs` (vinyl crackle, tape hiss).
+- `crates/io/src/`
+  - `decode.rs`: Symphonia probing and import analysis (loudness, BPM, waveform).
+  - `stream.rs`: `StreamDecoder`, sequential decoding with sample-accurate seeking for playback/export.
+  - `bpm.rs`: tempo detection and beat grid. `waveform.rs`: multi-resolution min/max/RMS summary.
+  - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A. `ffmpeg.rs`: finding FFmpeg and its encoders.
+  - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path).
+  - `examples/analyse.rs`: command-line analysis.
+- `crates/ui/src/`
+  - `main.rs`: `App`, toolbar, menus, transport, Mixer and Clip tabs.
+  - `timeline.rs`: ruler, tracks, clip drawing and dragging, selection, zoom, automation lanes.
+  - `widgets.rs`: knob, crossfader, level meter drawing and value formatting.
+  - `files.rs`: open/save, missing sources and replacement, export dialog/job, settings window.
+  - `audio.rs`: `FileOpener` (engine ↔ io bridge). `os_pointer.rs`: OS pointer position for file drops.
+
+### Keeping agent context current
+
+So future sessions don't rescan the code or repeat web research:
+
+- Check the skills below and the code map before reading code in depth or searching the web.
+- When you research something (on the web or by experiment), record the findings, with sources and confidence, in the relevant skill, or create a new skill (both `.agents` and `.claude` files, and list it under Skills).
+- When a DSP algorithm, constant or signal-chain step changes, update the `audio-dsp` skill. When files or responsibilities change, update the code map.
+
 ### Current status
 
 See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature work.
@@ -212,6 +249,7 @@ Current skills:
 
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
 - `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the DJM-750MK2 Color FX (Dub Echo, Sweep, Noise, Filter), with sources and confidence.
+- `audio-dsp`: the resampler, time-stretch, BPM detection, loudness, vinyl crackle, tape hiss and meter: algorithms, key constants and where they live.
 
 ## Open questions
 
