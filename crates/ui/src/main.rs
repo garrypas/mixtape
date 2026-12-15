@@ -407,11 +407,12 @@ impl App {
         if pause {
             self.toggle_pause();
         }
-        let (undo, redo, play, del, split, home, end, zin, zout) = ctx.input_mut(|i| {
+        let (redo, undo, play, del, split, home, end, zin, zout) = ctx.input_mut(|i| {
             let cmd = egui::Modifiers::COMMAND;
             (
-                i.consume_key(cmd, Key::Z),
+                // Redo first: consume_key ignores extra Shift, so ⌘Z would also swallow ⇧⌘Z.
                 i.consume_key(cmd | egui::Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y),
+                i.consume_key(cmd, Key::Z),
                 i.consume_key(egui::Modifiers::NONE, Key::Space),
                 i.consume_key(egui::Modifiers::NONE, Key::Delete)
                     || i.consume_key(egui::Modifiers::NONE, Key::Backspace),
