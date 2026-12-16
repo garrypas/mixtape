@@ -673,9 +673,14 @@ impl App {
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| match self.inspector_tab {
-            InspectorTab::Mixer => self.mixer(ui),
-            InspectorTab::Clip => self.clip_inspector(ui),
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // Full width, so the scroll bar sits at the panel's edge rather than beside narrower
+            // content.
+            ui.set_min_width(ui.available_width());
+            match self.inspector_tab {
+                InspectorTab::Mixer => self.mixer(ui),
+                InspectorTab::Clip => self.clip_inspector(ui),
+            }
         });
     }
 
@@ -697,17 +702,28 @@ impl App {
         // The effect every channel's Color knob controls, like the DJM's SOUND COLOR FX buttons.
         // Shows the Color FX lane at the cursor (so it follows automation while playing);
         // choosing one writes an automation point at the cursor, like the knobs.
-        ui.horizontal(|ui| {
-            ui.label("Color FX");
-            let current = self.editor.project().color_fx_at(self.cursor);
-            for fx in ColorFx::ALL {
-                if ui.selectable_label(current == fx, fx.label()).clicked() && current != fx {
-                    self.editor
-                        .set_lane_point(LaneRef::ColorFx, self.cursor, fx.lane_value());
-                }
-            }
-        });
-        ui.add_space(4.0);
+        // Boxed, to set it apart from the channel strips below.
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Color FX").strong());
+                    ui.add_space(4.0);
+                    let current = self.editor.project().color_fx_at(self.cursor);
+                    for fx in ColorFx::ALL {
+                        if ui.selectable_label(current == fx, fx.label()).clicked() && current != fx
+                        {
+                            self.editor.set_lane_point(
+                                LaneRef::ColorFx,
+                                self.cursor,
+                                fx.lane_value(),
+                            );
+                        }
+                    }
+                });
+            });
+        ui.add_space(10.0);
 
         let bands = self.editor.project().eq_mode.bands();
         ui.horizontal(|ui| {
@@ -1198,7 +1214,7 @@ impl eframe::App for App {
             ui.add_space(4.0);
         });
         egui::Panel::right("inspector")
-            .default_size(470.0)
+            .default_size(400.0)
             .resizable(true)
             .show(ui, |ui| {
                 ui.add_space(6.0);
