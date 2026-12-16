@@ -7,7 +7,9 @@ use std::sync::{Arc, mpsc};
 use eframe::egui::{self, RichText};
 
 use dj_core::mixer::{EQ_FREQ_RANGE, EQ_MAX_BOOST_DB, EQ_MAX_CUT_DB, EQ_Q_RANGE, FilterShape};
-use dj_core::{BandSettings, ClipId, Editor, EqMode, EqSettings, ShelfSlope, SourceId};
+use dj_core::{
+    BandSettings, ClipId, EXPORT_FADE_SECS, Editor, EqMode, EqSettings, ShelfSlope, SourceId,
+};
 use dj_engine::{MasterFx, Renderer};
 use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION};
 
@@ -389,6 +391,7 @@ impl App {
             return;
         };
         let ff = self.ffmpeg.as_ref();
+        let mut fades = self.editor.project().export_fades;
         let mut go = false;
         let mut close = false;
         egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
@@ -489,6 +492,17 @@ impl App {
                         });
                     });
                     ui.end_row();
+
+                    ui.label("Fades");
+                    ui.checkbox(
+                        &mut fades,
+                        format!("Fade in and out ({} s)", EXPORT_FADE_SECS),
+                    )
+                    .on_hover_text(
+                        "Fade the master output up over the start of the range and down over \
+                         the end. Remembered with the project.",
+                    );
+                    ui.end_row();
                 });
             if ff.is_none() {
                 ui.add_space(4.0);
@@ -501,6 +515,8 @@ impl App {
                     ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
+        // Saved with the project as soon as it's changed, so the next export starts with it.
+        self.editor.set_export_fades(fades);
         if close {
             self.export_dialog = None;
         } else if go {
@@ -552,6 +568,9 @@ impl App {
         let fx = self.export_fx(rate);
         let mut renderer = Renderer::new(self.snapshot(), self.opener.clone(), rate);
         renderer.set_master_fx(fx);
+        if self.editor.project().export_fades {
+            renderer.set_fades(from, to, EXPORT_FADE_SECS);
+        }
         renderer.seek(from);
         let protected: Vec<PathBuf> = self
             .editor

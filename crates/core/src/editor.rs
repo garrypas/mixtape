@@ -215,11 +215,13 @@ impl Editor {
         }
     }
 
-    /// What undo and redo leave alone: view settings, and the settings of plugins that are in
-    /// both versions (those live in the running plugin, which undo doesn't touch).
+    /// What undo and redo leave alone: view settings, the export fade choice, and the
+    /// settings of plugins that are in both versions (those live in the running plugin, which
+    /// undo doesn't touch).
     fn keep_view_and_plugin_states(&self, p: &mut Project) {
         p.lane_heights = self.project.lane_heights.clone();
         p.open_lanes = self.project.open_lanes.clone();
+        p.export_fades = self.project.export_fades;
         for slot in &mut p.master_plugins {
             if let Some(now) = self.project.master_plugins.iter().find(|s| s.id == slot.id) {
                 slot.state = now.state.clone();
@@ -560,6 +562,14 @@ impl Editor {
         }
     }
 
+    /// Whether exports fade in and out. Saved with the project, but not an undo step.
+    pub fn set_export_fades(&mut self, on: bool) {
+        if self.project.export_fades != on {
+            self.project.export_fades = on;
+            self.revision += 1;
+        }
+    }
+
     // ---- Master plugins ----
 
     /// Insert a plugin into the master chain at `index` (clamped to the end), with saved
@@ -798,6 +808,21 @@ fn insert_clip(p: &mut Project, s: &Sources, track: usize, clip: Clip) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_fades_are_remembered_but_not_undone() {
+        let mut e = Editor::new();
+        assert!(!e.project().export_fades);
+        e.set_gain(0, -3.0);
+        let r = e.revision();
+        e.set_export_fades(true);
+        assert!(e.revision() > r); // the project has unsaved changes
+        e.undo();
+        assert!(e.project().export_fades);
+        let json = serde_json::to_string(e.project()).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert!(back.export_fades);
+    }
 
     #[test]
     fn lane_heights_are_not_undone() {

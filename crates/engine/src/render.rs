@@ -128,6 +128,15 @@ pub struct Renderer {
     post: [Vec<f32>; 2],
     post_len: usize,
     post_read: usize,
+    /// Export fades: (range start, range end, fade length), in frames.
+    fades: Option<(u64, u64, u64)>,
+}
+
+/// Gain at `x` (0 to 1) of the way through a fade-in. Squared, so the level rises evenly
+/// to the ear rather than jumping up at the start, as a linear fade does.
+fn fade_curve(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x
 }
 
 impl Renderer {
@@ -150,7 +159,17 @@ impl Renderer {
             post: [vec![0.0; BLOCK], vec![0.0; BLOCK]],
             post_len: 0,
             post_read: 0,
+            fades: None,
         }
+    }
+
+    /// Fade the output in over the first `secs` after `from` and out over the last `secs`
+    /// before `to` (timeline seconds; each fade at most half the range). For exports.
+    pub fn set_fades(&mut self, from: f64, to: f64, secs: f64) {
+        let rate = self.rate as f64;
+        let (a, b) = ((from * rate).round() as u64, (to * rate).round() as u64);
+        let len = ((secs * rate).round() as u64).min((b.saturating_sub(a)) / 2);
+        self.fades = (len > 0).then_some((a, b, len));
     }
 
     /// Run the mix through master effects (the master channel's plugins), before the master
@@ -294,6 +313,20 @@ impl Renderer {
             for i in 0..n {
                 out[2 * i] += l[i];
                 out[2 * i + 1] += r[i];
+            }
+        }
+        // Export fades, on everything (hiss included), so the file starts and ends silent.
+        if let Some((a, b, len)) = self.fades {
+            let touches = f0 < a + len || f1 > b - len;
+            if touches {
+                for i in 0..n {
+                    let f = f0 + i as u64;
+                    let into = f.saturating_sub(a) as f64 / len as f64;
+                    let left = b.saturating_sub(f) as f64 / len as f64;
+                    let g = (fade_curve(into) * fade_curve(left)) as f32;
+                    out[2 * i] *= g;
+                    out[2 * i + 1] *= g;
+                }
             }
         }
         self.out_pos = f1;
@@ -620,6 +653,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn export_fades_in_and_out_over_the_range() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        e.set_tape_hiss(3);
+        let snap = Arc::new(Snapshot {
+            project: e.project().clone(),
+            sources: e.sources().clone(),
+            eq: Default::default(),
+        });
+        // Range 1 s to 9 s, 2 s fades.
+        let mut r = Renderer::new(snap, Arc::new(Dc), 1000);
+        r.set_fades(1.0, 9.0, 2.0);
+        r.seek(1.0);
+        let mut out = vec![0.0; 2 * 8000];
+        r.render(&mut out);
+        let left = |t: f64| out[2 * (((t - 1.0) * 1000.0) as usize)];
+        assert_eq!(left(1.0), 0.0); // silent at the start, hiss too
+        assert!((left(2.0) - 0.5 * 0.25).abs() < 0.01); // halfway in: (1/2)² of the level
+        assert!((left(5.0) - 0.5).abs() < 0.01);
+        assert!((left(8.0) - 0.5 * 0.25).abs() < 0.01);
+        assert!(left(8.999).abs() < 0.001);
+        // A range shorter than two fades: each takes half of it.
+        let mut r2 = Renderer::new(r.snap.clone(), Arc::new(Dc), 1000);
+        r2.set_fades(1.0, 2.0, 15.0);
+        r2.seek(1.0);
+        let mut out = vec![0.0; 2 * 1000];
+        r2.render(&mut out);
+        assert!((out[2 * 500] - 0.5).abs() < 0.01);
     }
 
     /// A limiter with look-ahead, as a stand-in for a plugin: delays by `latency` frames and

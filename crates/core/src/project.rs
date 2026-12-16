@@ -42,6 +42,9 @@ pub const DEFAULT_LOUDNESS_DB: f64 = -16.0;
 /// Range of loudness a clip can be set to (RMS dBFS).
 pub const LOUDNESS_RANGE_DB: (f64, f64) = (-60.0, 0.0);
 
+/// Length of the fade-in and fade-out an export can have (seconds).
+pub const EXPORT_FADE_SECS: f64 = 15.0;
+
 /// Highest level of the vinyl crackle and tape hiss settings (0 is off).
 pub const MAX_EFFECT_LEVEL: u8 = 5;
 
@@ -266,6 +269,10 @@ pub struct Project {
     /// (pre-fader, like the inserts on Logic's Stereo Out); with none, it goes straight on.
     #[serde(default)]
     pub master_plugins: Vec<PluginSlot>,
+    /// Export with the master output faded in over the first [`EXPORT_FADE_SECS`] of the range
+    /// and out over the last. Remembered for the next export; not an undo step.
+    #[serde(default)]
+    pub export_fades: bool,
     /// View setting, not an edit: kept as it is by undo and redo.
     #[serde(default)]
     pub lane_heights: LaneHeights,
@@ -286,6 +293,7 @@ impl Default for Project {
             color_fx: color_fx_lane(),
             tape_hiss: 0,
             master_plugins: Vec::new(),
+            export_fades: false,
             lane_heights: LaneHeights::default(),
             open_lanes: Vec::new(),
         }

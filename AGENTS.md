@@ -89,7 +89,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
 - Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS), then vinyl crackle (`dsp::vintage`).
-- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then the master plugins, master volume, then tape hiss.
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then the master plugins, master volume, then tape hiss, then (export only) the fades.
 - Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
@@ -245,6 +245,7 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
 - MP3 and M4A use FFmpeg, which is an optional install. Use the system FFmpeg if found on the PATH, or at a user-configured path in settings. If FFmpeg is not available, the MP3 and M4A options are disabled, with a message telling the user how to install FFmpeg.
 - Offer the full range of sample rates, bit depths and MP3/M4A bitrates supported on the host.
 - By default the whole timeline is exported. The user can choose a time range to export instead.
+- **Fades:** an export option (off by default) fades the master output up over the first 15 seconds of the exported range and down over the last 15 (each at most half the range). It's applied to the final output, tape hiss included, so the file starts and ends in silence. It only affects export, not playback. The choice is saved in the project file (not an undo step), so the next export starts with it.
 
 ## Projects
 

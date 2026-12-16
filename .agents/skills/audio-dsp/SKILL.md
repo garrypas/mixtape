@@ -10,7 +10,7 @@ What each piece does, why it was chosen, and its key values. The code is the sou
 ## Signal chain
 
 Per clip: source → time-stretch (Preserve key only) → resampler → loudness gain (`Clip::gain_db`) → vinyl crackle.
-Per track: EQ → Color FX → gain (trim) → volume fader → crossfader. Then master plugins (`MasterFx`, latency-compensated; see the `plugin-hosting` skill) → master volume → tape hiss.
+Per track: EQ → Color FX → gain (trim) → volume fader → crossfader. Then master plugins (`MasterFx`, latency-compensated; see the `plugin-hosting` skill) → master volume → tape hiss → export fades (export only: `Renderer::set_fades`, gain = x² of the way through each fade, 15 s or half the range).
 Playback and export use the same `engine::Renderer` (`crates/engine/src/render.rs`).
 
 ## Resampling (`engine/src/dsp/resample.rs`)

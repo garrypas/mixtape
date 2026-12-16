@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 72 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 74 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates
@@ -23,6 +23,10 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+**Export fades (2026-12-16)**
+- The export dialog has a "Fade in and out (15 s)" checkbox, off by default. When on, the master output fades up over the first 15 s of the exported range (whole timeline or chosen range) and down over the last 15 s (each at most half the range), after the tape hiss so the file starts and ends silent. The fade curve is squared (gain = x²), which sounds even rather than jumping up at the start. Export only; playback is unchanged.
+- The choice is saved in the project as soon as it's ticked or unticked (`export_fades`; not an undo step, but it marks the project as changed). Older projects open with it off.
 
 **Master channel plugins (2026-12-16)**
 - New `plugins` crate hosts VST3 (macOS, Windows) and Audio Unit (macOS) effects. Up to 16 slots beside the master level; the mix goes through them before the master volume (pre-fader, like Logic's Stereo Out inserts). With none, or all bypassed, they're skipped.
