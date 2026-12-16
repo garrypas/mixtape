@@ -9,6 +9,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
+use crate::master::MasterFx;
 use crate::meter::MeterTap;
 use crate::render::{Renderer, Snapshot};
 use crate::source::SourceOpener;
@@ -34,6 +35,13 @@ struct Active {
     rate: u32,
 }
 
+/// Sample rate playback will run at (the default output device's), so plugins can be prepared
+/// for it before [`Player::play`].
+pub fn output_rate() -> Option<u32> {
+    let device = cpal::default_host().default_output_device()?;
+    Some(device.default_output_config().ok()?.sample_rate())
+}
+
 #[derive(Default)]
 pub struct Player {
     active: Option<Active>,
@@ -48,11 +56,13 @@ impl Player {
         self.active.is_some()
     }
 
-    /// Start playing `snap` from timeline time `from` on the default output device.
+    /// Start playing `snap` from timeline time `from` on the default output device, through
+    /// the master effects `fx` (prepared for [`output_rate`]).
     pub fn play(
         &mut self,
         snap: Arc<Snapshot>,
         opener: Arc<dyn SourceOpener>,
+        fx: Option<Box<dyn MasterFx>>,
         from: f64,
     ) -> Result<(), String> {
         self.stop();
@@ -78,6 +88,7 @@ impl Player {
         let thread = {
             let shared = shared.clone();
             let mut r = Renderer::new(snap, opener, rate);
+            r.set_master_fx(fx);
             r.seek(from);
             std::thread::Builder::new()
                 .name("dj-render".into())
@@ -250,7 +261,7 @@ mod tests {
     #[ignore]
     fn plays_silence_on_the_default_device() {
         let mut p = Player::new();
-        p.play(Arc::new(Snapshot::default()), Arc::new(Nothing), 2.0)
+        p.play(Arc::new(Snapshot::default()), Arc::new(Nothing), None, 2.0)
             .unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let pos = p.position().unwrap();

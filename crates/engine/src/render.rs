@@ -13,6 +13,7 @@ use crate::dsp::eq::TrackEq;
 use crate::dsp::resample::Resampler;
 use crate::dsp::stretch::Stretch;
 use crate::dsp::vintage::{Crackle, TapeHiss};
+use crate::master::{MAX_FX_BLOCK, MasterFx};
 use crate::source::{Feed, Reader, SourceOpener};
 
 /// What to render: a copy of the project and its sources at one moment.
@@ -37,7 +38,7 @@ impl Snapshot {
 }
 
 /// Frames per automation step: gains ramp across a block; EQ updates once per block.
-const BLOCK: usize = 128;
+const BLOCK: usize = MAX_FX_BLOCK;
 
 /// Plays one clip: source → (time-stretch) → resample to the output rate.
 struct Voice {
@@ -105,13 +106,28 @@ pub struct Renderer {
     snap: Arc<Snapshot>,
     opener: Arc<dyn SourceOpener>,
     rate: u32,
-    /// Next output frame, counted from timeline zero.
+    /// Next frame of the mix (before the master plugins), counted from timeline zero.
     pos: u64,
+    /// Timeline frame of the next frame [`Renderer::render`] outputs. Behind `pos` by the
+    /// master plugins' latency.
+    out_pos: u64,
     voices: HashMap<ClipId, Voice>,
     eq: [TrackEq; 2],
     color: [TrackColor; 2],
     hiss: TapeHiss,
     bufs: [[Vec<f32>; 2]; 2],
+    fx: Option<Box<dyn MasterFx>>,
+    /// Latency of the master plugins already compensated for (0 when they're inactive).
+    fx_latency: usize,
+    /// Plugin output frames still to drop (latency compensation), or silent frames to insert
+    /// (the latency went down).
+    fx_skip: usize,
+    fx_pad: usize,
+    /// One block of the mix after the master plugins, before the master volume, and how much
+    /// of it has been used.
+    post: [Vec<f32>; 2],
+    post_len: usize,
+    post_read: usize,
 }
 
 impl Renderer {
@@ -126,20 +142,57 @@ impl Renderer {
             color: Default::default(),
             hiss: TapeHiss::default(),
             bufs: std::array::from_fn(|_| [vec![0.0; BLOCK], vec![0.0; BLOCK]]),
+            out_pos: 0,
+            fx: None,
+            fx_latency: 0,
+            fx_skip: 0,
+            fx_pad: 0,
+            post: [vec![0.0; BLOCK], vec![0.0; BLOCK]],
+            post_len: 0,
+            post_read: 0,
         }
+    }
+
+    /// Run the mix through master effects (the master channel's plugins), before the master
+    /// volume. Takes effect from the next seek.
+    pub fn set_master_fx(&mut self, fx: Option<Box<dyn MasterFx>>) {
+        self.fx = fx;
+    }
+
+    /// Hand back the master effects (so they can be released where they were made).
+    pub fn take_master_fx(&mut self) -> Option<Box<dyn MasterFx>> {
+        self.fx.take()
+    }
+
+    fn active_fx_latency(&self) -> usize {
+        self.fx
+            .as_ref()
+            .filter(|f| f.active())
+            .map_or(0, |f| f.latency())
     }
 
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
-    /// Timeline position of the next frame, in seconds.
+    /// Timeline position of the next frame output, in seconds.
     pub fn position(&self) -> f64 {
-        self.pos as f64 / self.rate as f64
+        self.out_pos as f64 / self.rate as f64
     }
 
     pub fn seek(&mut self, t: f64) {
         self.pos = (t.max(0.0) * self.rate as f64).round() as u64;
+        self.out_pos = self.pos;
+        if let Some(fx) = &mut self.fx {
+            fx.reset();
+        }
+        // The mix runs ahead of the output by the plugins' latency: their first output frames
+        // are dropped.
+        self.fx_latency = self.active_fx_latency();
+        self.fx_skip = self.fx_latency;
+        self.fx_pad = 0;
+        self.post_len = 0;
+        self.post_read = 0;
         self.voices.clear();
         for e in &mut self.eq {
             e.reset();
@@ -158,14 +211,98 @@ impl Renderer {
     /// Render interleaved stereo frames into `out` and advance.
     pub fn render(&mut self, out: &mut [f32]) {
         let mut used = HashSet::new();
-        for chunk in out.chunks_mut(BLOCK * 2) {
-            self.render_block(chunk, &mut used);
+        let mut done = 0;
+        let frames = out.len() / 2;
+        while done < frames {
+            if self.post_read == self.post_len {
+                self.next_post_block(&mut used);
+            }
+            let n = (self.post_len - self.post_read).min(frames - done);
+            self.master_out(&mut out[done * 2..(done + n) * 2]);
+            done += n;
         }
         self.voices.retain(|id, _| used.contains(id));
     }
 
-    fn render_block(&mut self, out: &mut [f32], used: &mut HashSet<ClipId>) {
+    /// Fill `post` with the next block of the mix after the master plugins.
+    fn next_post_block(&mut self, used: &mut HashSet<ClipId>) {
+        let latency = self.active_fx_latency();
+        if latency != self.fx_latency {
+            // A plugin was added, removed, bypassed or changed its latency while playing.
+            if latency > self.fx_latency {
+                self.fx_skip += latency - self.fx_latency;
+            } else {
+                let less = self.fx_latency - latency;
+                let skipped = less.min(self.fx_skip);
+                self.fx_skip -= skipped;
+                self.fx_pad += less - skipped;
+            }
+            self.fx_latency = latency;
+        }
+        let [l, r] = &mut self.post;
+        if self.fx_pad > 0 {
+            // The latency went down: fill the gap with silence to stay in line.
+            let n = self.fx_pad.min(BLOCK);
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
+            self.fx_pad -= n;
+            self.post_len = n;
+            self.post_read = 0;
+            return;
+        }
+        let mut l = std::mem::take(l);
+        let mut r = std::mem::take(r);
+        self.render_block(&mut l, &mut r, used);
+        if let Some(fx) = self.fx.as_mut().filter(|f| f.active()) {
+            fx.process(&mut l, &mut r);
+        }
+        let start = self.fx_skip.min(BLOCK);
+        self.fx_skip -= start;
+        self.post = [l, r];
+        self.post_read = start;
+        self.post_len = BLOCK;
+    }
+
+    /// Take frames from `post`, apply the master volume and tape hiss, and write them to `out`.
+    fn master_out(&mut self, out: &mut [f32]) {
         let n = out.len() / 2;
+        let rate = self.rate as f64;
+        let (f0, f1) = (self.out_pos, self.out_pos + n as u64);
+        let p = &self.snap.project;
+        let master = |f: u64| {
+            db_to_gain(
+                p.master_volume.value_at(f as f64 / rate),
+                LaneRange::VOLUME.min,
+            ) as f32
+        };
+        let (m0, m1) = (master(f0), master(f1));
+        let [l, r] = &self.post;
+        let i0 = self.post_read;
+        for i in 0..n {
+            let g = m0 + (m1 - m0) * (i as f32 / n as f32);
+            out[2 * i] = l[i0 + i] * g;
+            out[2 * i + 1] = r[i0 + i] * g;
+        }
+        self.post_read += n;
+        // The finished mix recorded to tape: hiss after the master volume.
+        if p.tape_hiss > 0 {
+            let [l, r] = &mut self.bufs[0];
+            let (l, r) = (&mut l[..n], &mut r[..n]);
+            l.fill(0.0);
+            r.fill(0.0);
+            self.hiss.process(p.tape_hiss, rate, l, r);
+            for i in 0..n {
+                out[2 * i] += l[i];
+                out[2 * i + 1] += r[i];
+            }
+        }
+        self.out_pos = f1;
+    }
+
+    /// Mix the next [`BLOCK`] frames of both channels into `out_l` and `out_r` (before the
+    /// master plugins and volume).
+    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32], used: &mut HashSet<ClipId>) {
+        let n = out_l.len();
         let rate = self.rate as f64;
         let (f0, f1) = (self.pos, self.pos + n as u64);
         let (t0, t1) = (f0 as f64 / rate, f1 as f64 / rate);
@@ -176,13 +313,12 @@ impl Renderer {
 
         let gains_at = |t: f64| {
             let (x1, x2) = p.crossfader_curve.gains(p.crossfader.value_at(t));
-            let m = db_to_gain(p.master_volume.value_at(t), silence);
             // Channel gain (trim), then the channel's volume fader.
             let v = |ti: usize| {
                 db_to_gain(p.tracks[ti].gain_db, silence)
                     * fader_gain(p.lane_value(LaneRef::Track(ti, TrackParam::Volume), &snap.eq, t))
             };
-            [(x1 * v(0) * m) as f32, (x2 * v(1) * m) as f32]
+            [(x1 * v(0)) as f32, (x2 * v(1)) as f32]
         };
         let (g0, g1) = (gains_at(t0), gains_at(t1));
 
@@ -251,20 +387,8 @@ impl Renderer {
             let f = i as f32 / n as f32;
             let ga = g0[0] + (g1[0] - g0[0]) * f;
             let gb = g0[1] + (g1[1] - g0[1]) * f;
-            out[2 * i] = a[0][i] * ga + b[0][i] * gb;
-            out[2 * i + 1] = a[1][i] * ga + b[1][i] * gb;
-        }
-        // The finished mix recorded to tape: hiss after the master volume.
-        if p.tape_hiss > 0 {
-            let [l, r] = &mut self.bufs[0];
-            let (l, r) = (&mut l[..n], &mut r[..n]);
-            l.fill(0.0);
-            r.fill(0.0);
-            self.hiss.process(p.tape_hiss, rate, l, r);
-            for i in 0..n {
-                out[2 * i] += l[i];
-                out[2 * i + 1] += r[i];
-            }
+            out_l[i] = a[0][i] * ga + b[0][i] * gb;
+            out_r[i] = a[1][i] * ga + b[1][i] * gb;
         }
         self.pos = f1;
     }
@@ -495,6 +619,133 @@ mod tests {
                     "{target} {preserve} from {from}: {err_ms} ms"
                 );
             }
+        }
+    }
+
+    /// A limiter with look-ahead, as a stand-in for a plugin: delays by `latency` frames and
+    /// clamps to ±`ceiling`.
+    struct Limiter {
+        on: Arc<std::sync::atomic::AtomicBool>,
+        latency: Arc<std::sync::atomic::AtomicUsize>,
+        ceiling: f32,
+        delay: std::collections::VecDeque<[f32; 2]>,
+    }
+
+    impl MasterFx for Limiter {
+        fn active(&self) -> bool {
+            self.on.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn latency(&self) -> usize {
+            self.latency.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+            assert!(l.len() <= MAX_FX_BLOCK);
+            // A latency change takes effect at once: held audio is dropped, or silence added.
+            let lat = self.latency();
+            while self.delay.len() > lat {
+                self.delay.pop_front();
+            }
+            while self.delay.len() < lat {
+                self.delay.push_front([0.0, 0.0]);
+            }
+            for i in 0..l.len() {
+                self.delay.push_back([l[i], r[i]]);
+                let [a, b] = self.delay.pop_front().unwrap();
+                l[i] = a.clamp(-self.ceiling, self.ceiling);
+                r[i] = b.clamp(-self.ceiling, self.ceiling);
+            }
+        }
+        fn reset(&mut self) {
+            self.delay.clear();
+        }
+    }
+
+    type Limiter3 = (
+        Box<Limiter>,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    );
+
+    fn limiter(latency: usize) -> Limiter3 {
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let lat = Arc::new(std::sync::atomic::AtomicUsize::new(latency));
+        let fx = Box::new(Limiter {
+            on: on.clone(),
+            latency: lat.clone(),
+            ceiling: 0.25,
+            delay: Default::default(),
+        });
+        (fx, on, lat)
+    }
+
+    #[test]
+    fn master_fx_runs_before_the_master_volume() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        e.set_lane_point(LaneRef::MasterVolume, 0.0, -6.0);
+        let snap = Arc::new(Snapshot {
+            project: e.project().clone(),
+            sources: e.sources().clone(),
+            eq: Default::default(),
+        });
+        let (fx, on, _) = limiter(0);
+        let mut r = Renderer::new(snap, Arc::new(Dc), 44100);
+        r.set_master_fx(Some(fx));
+        r.seek(1.0);
+        let mut out = vec![0.0; 200];
+        r.render(&mut out);
+        let half = 10f32.powf(-6.0 / 20.0);
+        // Limited to 0.25, then the master volume: pre-fader, like Logic's inserts.
+        assert!((out[10] - 0.25 * half).abs() < 1e-6, "{}", out[10]);
+        // Bypassed (or no plugins): straight through, from the next block.
+        on.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut out = vec![0.0; 2 * 1000];
+        r.render(&mut out);
+        assert!((out[2 * 900] - 0.5 * half).abs() < 1e-6, "{}", out[2 * 900]);
+    }
+
+    /// The plugins' latency is compensated: a click comes out when it would without them,
+    /// from any start point, in odd-sized render calls, and after the latency changes.
+    #[test]
+    fn master_fx_latency_is_compensated() {
+        let mut e = Editor::new();
+        let s = e.add_source("a.wav".into(), 10.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        e.set_lane_point(LaneRef::Crossfader, 0.0, -1.0);
+        let snap = Arc::new(Snapshot {
+            project: e.project().clone(),
+            sources: e.sources().clone(),
+            eq: Default::default(),
+        });
+        let onset = |out: &[f32]| (0..out.len() / 2).find(|&i| out[2 * i] > 0.1);
+        for latency in [0, 1, 127, 128, 300, 4410] {
+            let (fx, _, lat) = limiter(latency);
+            let mut r = Renderer::new(snap.clone(), Arc::new(Clicks), 44100);
+            r.set_master_fx(Some(fx));
+            r.seek(0.2); // first click at 0.25 s
+            let mut out = vec![0.0; 2 * 44100];
+            for chunk in out.chunks_mut(2 * 77) {
+                r.render(chunk);
+            }
+            assert_eq!(onset(&out), Some(2205), "latency {latency}");
+            // Latency goes up then down mid-play: still in line afterwards.
+            lat.store(latency + 1000, std::sync::atomic::Ordering::Relaxed);
+            r.render(&mut out[..2 * 1000]);
+            lat.store(latency / 2, std::sync::atomic::Ordering::Relaxed);
+            let t = r.position();
+            let mut out = vec![0.0; 2 * 44100];
+            r.render(&mut out);
+            // Clicks are at 0.25 + 0.5k s. The drop leaves a silent gap, which may hide the
+            // next one: check the one after.
+            let next = ((0.75 + 0.5 * ((t - 0.25) / 0.5).ceil()) - t) * 44100.0;
+            let from = next as usize - 100;
+            let got = (from + onset(&out[2 * from..]).unwrap()) as f64;
+            assert!(
+                (got - next).abs() <= 1.0,
+                "latency {latency}: {got} vs {next}"
+            );
         }
     }
 

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{Lane, LaneRange};
 use crate::mixer::{ColorFx, CrossfaderCurve, EqBand, EqMode, EqSettings, db_to_gain, fader_pos};
+use crate::plugins::PluginSlot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
@@ -260,6 +261,11 @@ pub struct Project {
     /// Tape hiss added to the whole mix: 0 (off) to [`MAX_EFFECT_LEVEL`].
     #[serde(default)]
     pub tape_hiss: u8,
+    /// Plugins on the master channel, in processing order (at most
+    /// [`crate::MAX_PLUGIN_SLOTS`]). The mix passes through them before the master volume
+    /// (pre-fader, like the inserts on Logic's Stereo Out); with none, it goes straight on.
+    #[serde(default)]
+    pub master_plugins: Vec<PluginSlot>,
     /// View setting, not an edit: kept as it is by undo and redo.
     #[serde(default)]
     pub lane_heights: LaneHeights,
@@ -279,6 +285,7 @@ impl Default for Project {
             crossfader_curve: CrossfaderCurve::default(),
             color_fx: color_fx_lane(),
             tape_hiss: 0,
+            master_plugins: Vec::new(),
             lane_heights: LaneHeights::default(),
             open_lanes: Vec::new(),
         }

@@ -6,6 +6,7 @@
 mod audio;
 mod files;
 mod os_pointer;
+mod plugins;
 mod timeline;
 mod widgets;
 
@@ -28,6 +29,11 @@ use timeline::{Drag, View};
 use widgets::{crossfader, knob, level_meter};
 
 fn main() -> eframe::Result {
+    // Run as a plugin scanner: open one VST3 bundle, print what's in it, and exit.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if dj_plugins::scan_child_main(&args) {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Mixtape")
@@ -136,6 +142,8 @@ pub struct App {
     eq_settings_unsaved: bool,
     export_dialog: Option<ExportDialog>,
     export_job: Option<ExportJob>,
+    /// The master channel's plugins.
+    plugins: plugins::Plugins,
 }
 
 impl App {
@@ -189,6 +197,7 @@ impl App {
             eq_settings_unsaved: false,
             export_dialog: None,
             export_job: None,
+            plugins: plugins::Plugins::new(ctx),
         }
     }
 
@@ -304,9 +313,10 @@ impl App {
         if !was_playing {
             self.play_start = self.cursor;
         }
+        let fx = self.master_fx();
         match self
             .player
-            .play(self.snapshot(), self.opener.clone(), self.cursor)
+            .play(self.snapshot(), self.opener.clone(), fx, self.cursor)
         {
             Ok(()) => {
                 if !was_playing {
@@ -725,6 +735,8 @@ impl App {
                 let h = (bands.len() + 1) as f32 * knob_h + FADER_H + 20.0;
                 level_meter(ui, &self.meter, h);
             });
+            ui.separator();
+            ui.vertical(|ui| self.plugin_slots(ui));
         });
 
         ui.add_space(6.0);
@@ -1177,6 +1189,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.update_title(&ctx);
+        self.update_plugins(&ctx);
         self.advance_playback(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {
@@ -1185,7 +1198,7 @@ impl eframe::App for App {
             ui.add_space(4.0);
         });
         egui::Panel::right("inspector")
-            .default_size(330.0)
+            .default_size(470.0)
             .resizable(true)
             .show(ui, |ui| {
                 ui.add_space(6.0);

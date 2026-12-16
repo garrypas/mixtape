@@ -1,8 +1,27 @@
-//! Connects the engine to the io layer's decoder.
+//! Connects the engine to the io layer's decoder and to the plugin host.
 
 use dj_core::Source;
-use dj_engine::{AudioSource, SourceOpener};
+use dj_engine::{AudioSource, MasterFx, SourceOpener};
 use dj_io::StreamDecoder;
+use dj_plugins::Chain;
+
+/// The master plugins, as the engine's master effects.
+pub struct ChainFx(pub Chain);
+
+impl MasterFx for ChainFx {
+    fn active(&self) -> bool {
+        self.0.is_active()
+    }
+    fn latency(&self) -> usize {
+        self.0.latency()
+    }
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.0.process(l, r);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
 
 pub struct FileOpener;
 

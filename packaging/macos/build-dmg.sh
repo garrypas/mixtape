@@ -46,7 +46,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$app"
+  # The entitlements let the app load third-party plugins under the hardened runtime.
+  codesign --force --options runtime --timestamp \
+    --entitlements "$(dirname "$0")/entitlements.plist" --sign "$MACOS_SIGN_IDENTITY" "$app"
 else
   codesign --force --sign - "$app"
 fi

@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-15. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-16. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -9,8 +9,8 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 61 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
-- Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18.
+- 72 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates
 
@@ -19,9 +19,19 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `core` | Project model, editing rules, undo/redo, serde derives, EQ band filter parameters, loading from saved state, undoable source replacement. |
 | `engine` | Renderer (resampling, time-stretching, EQ, volume, crossfader, master), real-time `Player`, sample-accurate meter. |
 | `io` | Decoding (whole-file analysis and seekable streaming), BPM detection, waveforms, export (WAV, AIFF, FLAC native; MP3, M4A via FFmpeg), FFmpeg detection, project files, settings. |
+| `plugins` | VST3 and Audio Unit hosting for the master channel: scanning (in a child process, cached), loading, processing, settings, editor windows, offline copies for export. |
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+**Master channel plugins (2026-12-16)**
+- New `plugins` crate hosts VST3 (macOS, Windows) and Audio Unit (macOS) effects. Up to 16 slots beside the master level; the mix goes through them before the master volume (pre-fader, like Logic's Stereo Out inserts). With none, or all bypassed, they're skipped.
+- Slots: "+" opens a picker (by maker, or search; "Rescan plugins"); click a slot to open or close the plugin's own window; power button bypasses; drag a slot to reorder (a line shows where it will go); right-click to open, bypass, move up/down, remove. Insert/remove/move/bypass are undoable; settings changed in a plugin's window aren't, and undo doesn't touch them.
+- Settings are read back from the running plugins (once a second while a window is open, when it closes, and before saving or exporting) and saved in the project as base64 (VST3: component + controller state; AU: ClassInfo plist). A plugin that isn't installed is drawn in red, skipped, and keeps its settings.
+- Latency is compensated in the renderer (and follows latency changes while playing). Export makes separate offline copies of the plugins at the export rate.
+- Scanning: on start-up in the background, VST3 bundles each opened in a child process (`Mixtape --scan-vst3 <bundle>`, 60 s timeout), cached by bundle and modification time in `plugins.json` beside the settings. AUs (`aufx` and `aumf`) are listed by the system.
+- Signed macOS builds get the `disable-library-validation` entitlement, which they need to load other developers' plugins.
+- Checked on this Mac: the scan found 265 effects (first scan 108 s in a debug build, then instant from the cache). FabFilter Pro-L 2 as VST3 and AU limits a +12 dBFS sine to 0.997 and reports 3115 frames of latency; Apple's AUPeakLimiter runs. In the app, Pro-Q 4 (VST3) and Pro-L 2 (AU) windows open from their slots, and a missing plugin shows in red.
 
 **Automation moves with clips (2026-12-15)**
 - When a clip move (one clip or a selection) has automation under it, a dialog asks: **Move automation**, **Clips only** or **Cancel**. With no automation under the clips, it doesn't ask.
@@ -132,6 +142,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - FLAC export holds the compressed file in memory until it's written (about 300 MB for an hour at 16-bit).
 - AIFF export is limited to 4 GB (about 6 hours at 44.1 kHz/24-bit); the app says so if exceeded.
 - File dialogs block the window while open.
+- Master plugins: not yet clicked through by hand in the app (opening the picker, bypass, reorder, undo, save/reopen with changed settings), nor listened to. Plugins run in the app's process, so a plugin that crashes takes the app with it (scanning is safe). Audio Units that only have a version 3 view (`requestViewController`) get the generic view. Plugin windows aren't scaled for high-DPI on Windows (no `IPlugViewContentScaleSupport`). Plugin processing runs on the render thread, 200 ms ahead, so turning a plugin knob is heard that much later. The Windows plugin code compiles (checked with `cargo check --target x86_64-pc-windows-msvc`) but hasn't been run on Windows.
 - Output goes to the system's default device at its default rate; there's no device picker.
 - BPM detection: a coarse autocorrelation estimate, then refined over the whole track with a Fourier comb (beat frequency plus 8 harmonics) to about 0.005 BPM. The onset envelope is low-passed before decimating, so sustained bass ripple can't alias into the comb. On real tracks, the two halves of a track analysed separately agree to within 0.005 BPM. Estimates under 90 BPM are doubled, since half-time is the usual error. Tracks whose tempo really changes (live drums, tempo ramps) aren't modelled. Set `DJ_BPM_DEBUG=1` to print how well the beat grid fits.
 - Projects saved before this change keep their old, less precise detected BPMs (saved BPMs aren't re-detected on load). Re-import those files to get the new values.
@@ -142,4 +153,5 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 
 1. Listen: tempo changes at each quality, Preserve key on real tracks, EQ kills and boosts, crossfader curves.
 2. Click through save/load, export (all formats) and missing-file replacement by hand.
-3. Test on Windows.
+3. Test on Windows, including VST3 plugins and their windows.
+4. Click through the master plugin slots by hand with a few plugins (FabFilter, Apple AUs, a free VST3 on Windows); check settings survive save and reopen.

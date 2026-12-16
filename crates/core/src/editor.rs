@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use crate::TIME_EPSILON;
 use crate::automation::LaneRange;
 use crate::mixer::{CrossfaderCurve, EqBand, EqMode};
+use crate::plugins::{MAX_PLUGIN_SLOTS, PluginRef, PluginSlot, SlotId};
 use crate::project::{
     Clip, ClipId, DEFAULT_LOUDNESS_DB, LOUDNESS_RANGE_DB, LaneRef, MAX_EFFECT_LEVEL, Oversampling,
     Project, Source, SourceId, TrackParam,
@@ -27,6 +28,9 @@ pub enum EditError {
     OutsideClip,
     InvalidBpm,
     InvalidLoudness,
+    /// All [`MAX_PLUGIN_SLOTS`] master plugin slots are in use.
+    PluginSlotsFull,
+    UnknownPluginSlot,
 }
 
 impl fmt::Display for EditError {
@@ -41,6 +45,8 @@ impl fmt::Display for EditError {
             EditError::OutsideClip => "The cursor is not inside the clip.",
             EditError::InvalidBpm => "Enter a tempo greater than 0 BPM.",
             EditError::InvalidLoudness => "Enter a loudness between −60 and 0 dB RMS.",
+            EditError::PluginSlotsFull => "All 16 master plugin slots are in use.",
+            EditError::UnknownPluginSlot => "That plugin slot no longer exists.",
         })
     }
 }
@@ -79,6 +85,12 @@ impl Editor {
             .max()
             .unwrap_or(0);
         let max_source = sources.keys().map(|s| s.0).max().unwrap_or(0);
+        let max_slot = project
+            .master_plugins
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .unwrap_or(0);
         // Every clip must point at a known source.
         let mut project = project;
         for t in &mut project.tracks {
@@ -89,7 +101,7 @@ impl Editor {
         Editor {
             project,
             sources,
-            next_id: max_clip.max(max_source),
+            next_id: max_clip.max(max_source).max(max_slot),
             ..Default::default()
         }
     }
@@ -188,8 +200,7 @@ impl Editor {
     pub fn undo(&mut self) {
         self.end_gesture();
         if let Some(mut p) = self.undo.pop() {
-            p.lane_heights = self.project.lane_heights.clone();
-            p.open_lanes = self.project.open_lanes.clone();
+            self.keep_view_and_plugin_states(&mut p);
             self.redo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
         }
@@ -198,10 +209,21 @@ impl Editor {
     pub fn redo(&mut self) {
         self.end_gesture();
         if let Some(mut p) = self.redo.pop() {
-            p.lane_heights = self.project.lane_heights.clone();
-            p.open_lanes = self.project.open_lanes.clone();
+            self.keep_view_and_plugin_states(&mut p);
             self.undo.push(std::mem::replace(&mut self.project, p));
             self.revision += 1;
+        }
+    }
+
+    /// What undo and redo leave alone: view settings, and the settings of plugins that are in
+    /// both versions (those live in the running plugin, which undo doesn't touch).
+    fn keep_view_and_plugin_states(&self, p: &mut Project) {
+        p.lane_heights = self.project.lane_heights.clone();
+        p.open_lanes = self.project.open_lanes.clone();
+        for slot in &mut p.master_plugins {
+            if let Some(now) = self.project.master_plugins.iter().find(|s| s.id == slot.id) {
+                slot.state = now.state.clone();
+            }
         }
     }
 
@@ -538,6 +560,75 @@ impl Editor {
         }
     }
 
+    // ---- Master plugins ----
+
+    /// Insert a plugin into the master chain at `index` (clamped to the end), with saved
+    /// settings `state` (empty for the plugin's defaults).
+    pub fn insert_plugin(
+        &mut self,
+        index: usize,
+        plugin: PluginRef,
+        state: Vec<u8>,
+    ) -> Result<SlotId, EditError> {
+        if self.project.master_plugins.len() >= MAX_PLUGIN_SLOTS {
+            return Err(EditError::PluginSlotsFull);
+        }
+        let id = SlotId(self.next_id());
+        self.edit(|p, _| {
+            let i = index.min(p.master_plugins.len());
+            let slot = PluginSlot {
+                id,
+                plugin,
+                bypass: false,
+                state,
+            };
+            p.master_plugins.insert(i, slot);
+            Ok(id)
+        })
+    }
+
+    pub fn remove_plugin(&mut self, slot: SlotId) -> Result<(), EditError> {
+        self.edit(|p, _| {
+            let i = plugin_index(p, slot)?;
+            p.master_plugins.remove(i);
+            Ok(())
+        })
+    }
+
+    /// Move a plugin to position `to` in the chain (clamped to the end).
+    pub fn move_plugin(&mut self, slot: SlotId, to: usize) -> Result<(), EditError> {
+        self.edit(|p, _| {
+            let i = plugin_index(p, slot)?;
+            let s = p.master_plugins.remove(i);
+            let to = to.min(p.master_plugins.len());
+            p.master_plugins.insert(to, s);
+            Ok(())
+        })
+    }
+
+    pub fn set_plugin_bypass(&mut self, slot: SlotId, bypass: bool) -> Result<(), EditError> {
+        self.edit(|p, _| {
+            plugin_slot(p, slot)?.bypass = bypass;
+            Ok(())
+        })
+    }
+
+    /// Record a plugin's current settings, read from the running plugin. Not an undo step
+    /// (changes made in a plugin's own window aren't undoable here), but it's saved with the
+    /// project, so it marks the project as changed.
+    pub fn set_plugin_state(&mut self, slot: SlotId, state: Vec<u8>) {
+        if let Some(s) = self
+            .project
+            .master_plugins
+            .iter_mut()
+            .find(|s| s.id == slot)
+            && s.state != state
+        {
+            s.state = state;
+            self.revision += 1;
+        }
+    }
+
     // ---- Automation ----
 
     /// Insert a point (or update the one at `time`). Returns its index.
@@ -596,6 +687,18 @@ fn fits(
 fn take_clip(p: &mut Project, id: ClipId) -> Result<Clip, EditError> {
     let (t, i) = p.find_clip(id).ok_or(EditError::UnknownClip)?;
     Ok(p.tracks[t].clips.remove(i))
+}
+
+fn plugin_index(p: &Project, slot: SlotId) -> Result<usize, EditError> {
+    p.master_plugins
+        .iter()
+        .position(|s| s.id == slot)
+        .ok_or(EditError::UnknownPluginSlot)
+}
+
+fn plugin_slot(p: &mut Project, slot: SlotId) -> Result<&mut PluginSlot, EditError> {
+    let i = plugin_index(p, slot)?;
+    Ok(&mut p.master_plugins[i])
 }
 
 fn apply_moves(
@@ -715,6 +818,74 @@ mod tests {
             e.project().lane_heights.get(LaneRef::Crossfader),
             Some(90.0)
         );
+    }
+
+    fn plugin(name: &str) -> PluginRef {
+        PluginRef {
+            format: crate::PluginFormat::Vst3,
+            id: format!("{name:0>32}"),
+            name: name.into(),
+            vendor: "Test".into(),
+        }
+    }
+
+    #[test]
+    fn master_plugins_insert_move_remove_and_undo() {
+        let mut e = Editor::new();
+        let a = e.insert_plugin(0, plugin("A"), vec![1]).unwrap();
+        let b = e.insert_plugin(9, plugin("B"), vec![]).unwrap();
+        let names = |e: &Editor| -> Vec<String> {
+            e.project()
+                .master_plugins
+                .iter()
+                .map(|s| s.plugin.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&e), ["A", "B"]);
+        e.move_plugin(b, 0).unwrap();
+        assert_eq!(names(&e), ["B", "A"]);
+        e.set_plugin_bypass(a, true).unwrap();
+        // Settings from the running plugin aren't undo steps, and undo keeps them.
+        e.set_plugin_state(a, vec![7, 7]);
+        e.undo(); // bypass
+        assert!(!e.project().master_plugins[1].bypass);
+        assert_eq!(e.project().master_plugins[1].state, [7, 7]);
+        e.remove_plugin(a).unwrap();
+        assert_eq!(names(&e), ["B"]);
+        e.undo();
+        assert_eq!(e.project().master_plugins[1].state, [7, 7]);
+        e.remove_plugin(b).unwrap();
+        assert_eq!(names(&e), ["A"]);
+        assert_eq!(e.remove_plugin(b), Err(EditError::UnknownPluginSlot));
+    }
+
+    #[test]
+    fn at_most_sixteen_master_plugins() {
+        let mut e = Editor::new();
+        for i in 0..MAX_PLUGIN_SLOTS {
+            e.insert_plugin(i, plugin("X"), vec![]).unwrap();
+        }
+        assert_eq!(
+            e.insert_plugin(0, plugin("Y"), vec![]),
+            Err(EditError::PluginSlotsFull)
+        );
+        // Ids carry on from a loaded project's.
+        let p = e.project().clone();
+        let mut e = Editor::from_parts(p, []);
+        let id = e.insert_plugin(0, plugin("Z"), vec![]);
+        assert_eq!(id, Err(EditError::PluginSlotsFull));
+        let last = e.project().master_plugins.last().unwrap().id;
+        e.remove_plugin(last).unwrap();
+        let id = e.insert_plugin(0, plugin("Z"), vec![]).unwrap();
+        assert!(
+            e.project()
+                .master_plugins
+                .iter()
+                .filter(|s| s.id == id)
+                .count()
+                == 1
+        );
+        assert!(id.0 > last.0);
     }
 
     fn editor_with_source(dur: f64) -> (Editor, SourceId) {

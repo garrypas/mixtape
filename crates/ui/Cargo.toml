@@ -13,6 +13,7 @@ path = "src/main.rs"
 dj-core = { version = "0.1.0", path = "../core" }
 dj-engine = { version = "0.1.0", path = "../engine" }
 dj-io = { version = "0.1.0", path = "../io" }
+dj-plugins = { version = "0.1.0", path = "../plugins" }
 eframe = "0.38.0"
 rfd = "0.18.0"
 

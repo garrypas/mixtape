@@ -8,7 +8,7 @@ use eframe::egui::{self, RichText};
 
 use dj_core::mixer::{EQ_FREQ_RANGE, EQ_MAX_BOOST_DB, EQ_MAX_CUT_DB, EQ_Q_RANGE, FilterShape};
 use dj_core::{BandSettings, ClipId, Editor, EqMode, EqSettings, ShelfSlope, SourceId};
-use dj_engine::Renderer;
+use dj_engine::{MasterFx, Renderer};
 use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION};
 
 use crate::App;
@@ -34,8 +34,13 @@ pub struct ExportJob {
     pub done: Arc<AtomicU64>,
     pub total: u64,
     pub cancel: Arc<AtomicBool>,
-    pub result: mpsc::Receiver<Result<(), String>>,
+    /// The result, and the export's master plugins (released on the main thread, where they
+    /// were made).
+    pub result: mpsc::Receiver<ExportDone>,
 }
+
+/// An export's result, and its master plugins.
+pub type ExportDone = (Result<(), String>, Option<Box<dyn MasterFx>>);
 
 /// Parse "m:ss.s", "h:mm:ss" or plain seconds.
 fn parse_time(s: &str) -> Option<f64> {
@@ -83,6 +88,8 @@ impl App {
 
     fn reset(&mut self, editor: Editor, path: Option<PathBuf>) {
         self.stop_playback(false);
+        // The new project's plugins start from their saved settings.
+        self.plugins.clear();
         self.editor = editor;
         self.saved_revision = self.editor.revision();
         self.project_path = path;
@@ -157,6 +164,8 @@ impl App {
                 p
             }
         };
+        // Plugins' settings live in the running plugins: save what they are now.
+        self.refresh_plugin_states();
         // Only sources that clips use (or could get back with undo) need saving; keep them all.
         match dj_io::save_project(&path, self.editor.project(), self.editor.sources().values()) {
             Ok(()) => {
@@ -363,7 +372,8 @@ impl App {
                 job.cancel.store(true, Ordering::Relaxed);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            if let Ok(r) = job.result.try_recv() {
+            if let Ok((r, fx)) = job.result.try_recv() {
+                drop(fx);
                 let path = job.path.clone();
                 self.export_job = None;
                 match r {
@@ -538,7 +548,10 @@ impl App {
         let done = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
+        // Separate copies of the master plugins, so playback isn't disturbed.
+        let fx = self.export_fx(rate);
         let mut renderer = Renderer::new(self.snapshot(), self.opener.clone(), rate);
+        renderer.set_master_fx(fx);
         renderer.seek(from);
         let protected: Vec<PathBuf> = self
             .editor
@@ -561,7 +574,7 @@ impl App {
                 Ok(n)
             };
             let r = dj_io::export(&job_path, &settings, ffmpeg.as_ref(), &protected, &mut pull);
-            let _ = tx.send(r.map_err(|e| e.0));
+            let _ = tx.send((r.map_err(|e| e.0), renderer.take_master_fx()));
         });
         self.export_job = Some(ExportJob {
             path,

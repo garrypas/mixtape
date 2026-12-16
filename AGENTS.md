@@ -13,9 +13,10 @@ The app is layered so the UI can be replaced without touching the rest. Use a Ca
 - **core**: the project model (tracks, clips, tempo, EQ, automation), the editing rules (e.g. no overlaps), and undo/redo. All edits are commands applied through this layer. No UI, audio-device or file-format code.
 - **engine**: real-time playback and offline rendering (resampling, time-stretching, EQ, crossfader, volume, metering). Runs on its own audio thread and never blocks on the UI.
 - **io**: decoding input files, BPM detection, waveform data, export encoding (native and FFmpeg), and project save/load.
+- **plugins**: hosting third-party audio plugins (VST3 on macOS and Windows, Audio Units on macOS) for the master channel: scanning, loading, processing, settings and their editor windows.
 - **ui**: the egui (eframe) front end. It only reads state and sends commands through the public APIs of the other layers. It holds no business logic.
 
-Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `engine` and `io` depend on `core`; `core` depends on none of them. Nothing depends on `ui`. Replacing the UI should mean writing a new `ui` crate and nothing else.
+Dependencies point downwards only: `ui` depends on `engine`, `io`, `plugins` and `core`; `engine`, `io` and `plugins` depend on `core`; `core` depends on none of them. Nothing depends on `ui`. Replacing the UI should mean writing a new `ui` crate and nothing else.
 
 ### Building and running
 
@@ -23,8 +24,9 @@ Dependencies point downwards only: `ui` depends on `engine`, `io` and `core`; `e
 - Run tests: `cargo test --workspace`
 - Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
 - Tests that need an audio device, and a render benchmark, are ignored by default: `cargo test -p dj-engine --release -- --ignored --nocapture`
+- Try plugin hosting from the command line (scans, then runs a loud sine through each matching plugin): `cargo run -p dj-plugins --example probe -- "Pro-L 2"`
 - CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) builds and runs the tests on macOS and Windows for every push and pull request. FFmpeg isn't installed there, so the MP3/M4A export tests skip themselves.
-- Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/mixtape.iss](packaging/windows/mixtape.iss)) and publishes them as a GitHub release. macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
+- Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/mixtape.iss](packaging/windows/mixtape.iss)) and publishes them as a GitHub release. Developer ID builds are signed with [packaging/macos/entitlements.plist](packaging/macos/entitlements.plist) (`disable-library-validation`, needed to load third-party plugins under the hardened runtime). macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
 - App icon: a cassette tape, drawn by [packaging/icon/make_icon.py](packaging/icon/make_icon.py) (numpy only). It writes `icon.png` (window icon, embedded in the binary), `icon.icns` (macOS bundle) and `icon.ico` (Windows exe via `crates/ui/build.rs`, and the installer). Edit the script and rerun it to change the icon; commit the generated files.
 
 ### Code map
@@ -36,8 +38,10 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `editor.rs`: `Editor`, the only way to change a project; editing rules (overlaps, shortening), moving automation with clips, and undo/redo; `EditError`.
   - `automation.rs`: `Lane`, `AutoPoint`, `LaneRange` (linear interpolation; stepped for Color FX); `Block` (`Lane::lift`/`place`, moving automation with clips).
   - `mixer.rs`: EQ modes/bands/settings, shelf slopes, crossfader curves, `ColorFx` and its parameter maths, gain maths.
+  - `plugins.rs`: master plugin slots: `PluginSlot`, `PluginRef`, `PluginFormat`, `SlotId`, `MAX_PLUGIN_SLOTS`; plugin state saved as base64.
 - `crates/engine/src/`
-  - `render.rs`: `Snapshot` and `Renderer`, the whole signal chain (shared by playback and export).
+  - `render.rs`: `Snapshot` and `Renderer`, the whole signal chain (shared by playback and export), including master-plugin latency compensation.
+  - `master.rs`: `MasterFx`, the trait the master plugins are run through (the app plugs in the plugin chain).
   - `player.rs`: `Player`, render thread + ring buffer + lock-free audio callback.
   - `source.rs`: `AudioSource`/`SourceOpener` traits (io plugs in its decoder).
   - `meter.rs`: meter measurement and behaviour.
@@ -49,12 +53,20 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A. `ffmpeg.rs`: finding FFmpeg and its encoders.
   - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path).
   - `examples/analyse.rs`: command-line analysis.
+- `crates/plugins/src/`
+  - `lib.rs`: `Host` (one running plugin per slot, kept in step with the project; editor windows; offline copies for export), `Chain` (what the renderer calls), the `Backend`/`Editor` traits.
+  - `scan.rs`: finding plugins, VST3 bundles opened in a child process (`--scan-vst3`), cache in the settings folder (`plugins.json`).
+  - `vst3/mod.rs`: loading modules, listing classes, running a VST3 plugin, its editor. `vst3/com.rs`: host-side COM objects (host app, messages, streams, parameter changes, component handler, plug frame).
+  - `au.rs`: Audio Units (macOS): listing, running, Cocoa or generic view.
+  - `window.rs`: native editor window (NSWindow / Win32).
+  - `examples/probe.rs`: command-line check of scanning and processing.
 - `crates/ui/src/`
   - `main.rs`: `App`, toolbar, menus, transport, Mixer and Clip tabs.
   - `timeline.rs`: ruler, tracks, clip drawing and dragging, selection, zoom, automation lanes.
   - `widgets.rs`: knob, crossfader, level meter drawing and value formatting.
   - `files.rs`: open/save, missing sources and replacement, export dialog/job, settings window.
-  - `audio.rs`: `FileOpener` (engine ↔ io bridge). `os_pointer.rs`: OS pointer position for file drops.
+  - `plugins.rs`: master plugin slots in the mixer, plugin picker, background scan, keeping the host in step with the project.
+  - `audio.rs`: `FileOpener` (engine ↔ io bridge), `ChainFx` (engine ↔ plugins bridge). `os_pointer.rs`: OS pointer position for file drops.
 
 ### Keeping agent context current
 
@@ -71,12 +83,13 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 ### How the layers fit together
 
 - `engine` doesn't decode files: it reads them through its `SourceOpener`/`AudioSource` traits, and `ui` plugs in `io`'s `StreamDecoder`. This keeps `engine` and `io` independent.
+- In the same way, `engine` doesn't host plugins: it runs the master chain through its `MasterFx` trait, and `ui` plugs in a `plugins::Chain`.
 - `engine::Renderer` renders a `Snapshot` (a copy of the project and sources). Playback (`Player`) and export use the same renderer, so an export sounds exactly like playback.
 - `Player` runs the renderer on a render thread that fills a ring buffer. The audio callback only drains it and measures the meter; it never locks or allocates.
 - Edits during playback are sent to the player as a new snapshot. Clips that didn't change keep playing seamlessly.
 - Per clip: source → time-stretch (phase vocoder, Preserve key only) → windowed-sinc resampler (tempo and sample-rate conversion). The 1x/2x/4x setting sets the sinc kernel's length and table density. At original speed and the same rate, samples pass through untouched.
 - Per clip, after resampling: loudness-matching gain (`Clip::gain_db`: clip loudness minus the source's measured RMS), then vinyl crackle (`dsp::vintage`).
-- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then master volume, then tape hiss.
+- Per track: EQ (RBJ biquads, see the `dj-mixer-eq` skill), then the Color FX, then gain (trim), volume fader and crossfader gain. Then the master plugins, master volume, then tape hiss.
 - Project files are JSON (`.djmix`, a name kept from when the app was called "DJ Mix", so old projects still open), written atomically. Source paths are absolute, plus a relative path that's used if the project and its music move together.
 - Source replacement is undoable: the replacement is added as a new source and the clips are re-pointed to it.
 
@@ -194,6 +207,18 @@ MP3, FLAC, WAV, AIFF, M4A.
 - **Tape Effect** (project setting, in the toolbar): a drop-down from 0 (off) to 5. Adds tape hiss to the whole mix, after the master volume.
 - Both are off by default, saved in the project, undoable, not automatable, and apply to playback and export.
 
+### Master channel plugins
+
+Like the master channel (Stereo Out) in Logic Pro, where a limiter such as FabFilter Pro-L 2 goes.
+
+- Beside the master level in the mixer there are up to **16 plugin slots**. The mix goes through the plugins in order; with none (or all bypassed) it goes straight on.
+- Like Logic's inserts they are pre-fader: the plugins come before the master volume (so a master fade-out still works after a limiter), then the tape hiss.
+- Formats: VST3 (macOS and Windows) and Audio Units (macOS). Effects only. Logic's own plugins can't be used: Apple doesn't make them available to other apps.
+- The "+" slot opens a picker (by maker, or search). Clicking a slot opens the plugin's own window (a new plugin opens it straight away); its power button bypasses it; drag a slot to reorder the chain; right-click to open, bypass, move up/down or remove.
+- Adding, removing, moving and bypassing are undoable. Changes made in a plugin's own window aren't undo steps in Mixtape (most plugins have their own undo), and undo never resets a running plugin's settings.
+- The plugins and their settings are saved in the project file. A plugin that isn't installed is shown in red and skipped, and its settings are kept.
+- Plugin latency is compensated, so playback stays lined up with the timeline. Export runs separate copies of the plugins (offline), so it sounds like playback.
+
 ### Crossfader curve
 
 The user can choose from the curves commonly found on DJ mixers, e.g.:
@@ -251,6 +276,7 @@ Current skills:
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
 - `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the DJM-750MK2 Color FX (Dub Echo, Sweep, Noise, Filter), with sources and confidence.
 - `audio-dsp`: the resampler, time-stretch, BPM detection, loudness, vinyl crackle, tape hiss and meter: algorithms, key constants and where they live.
+- `plugin-hosting`: how the app hosts VST3 and Audio Unit plugins, and the platform details found while building it (scan, ids, threading, state, editors, signing).
 
 ## Open questions
 
