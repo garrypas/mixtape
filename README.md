@@ -2,6 +2,8 @@
   <img src="packaging/icon/icon.png" width="128" alt="Mixtape icon: a cassette tape">
 </p>
 
+![screenshot of mixtape in action (v0.0.5)](documentation/images/screenshot.png)
+
 # Mixtape
 
 Mixtape is a desktop app for building a DJ mix from your own music files. You arrange tracks on a timeline, blend them with a DJ mixer, and export the result. It runs on macOS and Windows.
