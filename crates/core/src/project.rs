@@ -329,11 +329,17 @@ impl Project {
     /// Bring a loaded project up to date: EQ lanes saved with an older, narrower range get the
     /// current widest one, so points can use the full range the EQ settings allow; and old
     /// volume automation (dB) becomes fader automation (boosts above 0 dB are capped).
+    ///
+    /// Also makes a project from an untrusted file safe to use: each lane gets its fixed range
+    /// (a range read from the file could make clamping panic), points are put in time order,
+    /// and gain and effect levels are clamped. See also [`Project::validate`].
     pub fn normalise(&mut self) {
         for t in &mut self.tracks {
             for l in &mut t.eq {
                 l.range = LaneRange::EQ;
             }
+            t.fader.range = LaneRange::FADER;
+            t.filter.range = LaneRange::FILTER;
             if let Some(old) = t.legacy_volume.take() {
                 t.fader = fader_lane();
                 for p in &old.points {
@@ -341,7 +347,70 @@ impl Project {
                     t.fader.set_point(p.time, pos);
                 }
             }
+            t.gain_db = LaneRange::VOLUME.clamp(t.gain_db);
+            for c in &mut t.clips {
+                c.vinyl_crackle = c.vinyl_crackle.min(MAX_EFFECT_LEVEL);
+            }
         }
+        self.crossfader.range = LaneRange::CROSSFADER;
+        self.master_volume.range = LaneRange::VOLUME;
+        self.color_fx.range = LaneRange::COLOR_FX;
+        self.tape_hiss = self.tape_hiss.min(MAX_EFFECT_LEVEL);
+        fn track_lanes(t: &mut Track) -> [&mut Lane; 6] {
+            let [e0, e1, e2, e3] = &mut t.eq;
+            [&mut t.fader, &mut t.filter, e0, e1, e2, e3]
+        }
+        let [a, b] = &mut self.tracks;
+        for lane in track_lanes(a)
+            .into_iter()
+            .chain(track_lanes(b))
+            .chain([&mut self.crossfader, &mut self.master_volume, &mut self.color_fx])
+        {
+            lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
+    }
+
+    /// Check a project read from a file (which may have been edited by hand, or crafted)
+    /// before it's used: values the editor would never produce are refused, so they can't
+    /// make playback misbehave. JSON can't hold NaN or infinity, so only ranges are checked.
+    pub fn validate<'a>(&self, sources: impl IntoIterator<Item = &'a Source>) -> Result<(), String> {
+        /// Longest file or timeline position accepted (a week, in seconds).
+        const MAX_SECS: f64 = 7.0 * 24.0 * 3600.0;
+        const MAX_BPM: f64 = 1000.0;
+        let bad = |what: &str| Err(format!("it has an invalid {what}"));
+        let time_ok = |t: f64| (0.0..=MAX_SECS).contains(&t);
+        let bpm_ok = |b: Option<f64>| b.is_none_or(|b| b > 0.0 && b <= MAX_BPM);
+        let mut ids = std::collections::HashMap::new();
+        for s in sources {
+            if !(1..=768_000).contains(&s.sample_rate) || !(1..=64).contains(&s.channels) {
+                return bad("audio format");
+            }
+            if !time_ok(s.duration) || !bpm_ok(s.detected_bpm) {
+                return bad("source file length or tempo");
+            }
+            ids.insert(s.id, s);
+        }
+        if self.master_plugins.len() > crate::MAX_PLUGIN_SLOTS {
+            return bad("number of plugins");
+        }
+        let (lo, hi) = LOUDNESS_RANGE_DB;
+        for c in self.tracks.iter().flat_map(|t| &t.clips) {
+            let Some(src) = ids.get(&c.source) else {
+                return bad("clip (its source file isn't listed)");
+            };
+            if !(time_ok(c.source_start) && time_ok(c.source_end) && time_ok(c.timeline_start))
+                || c.source_start >= c.source_end
+            {
+                return bad("clip position");
+            }
+            if !bpm_ok(c.bpm_override) || !bpm_ok(c.target_bpm) || c.speed(src) > MAX_BPM {
+                return bad("clip tempo");
+            }
+            if !(lo - 1.0..=hi + 1.0).contains(&c.loudness_db) {
+                return bad("clip loudness");
+            }
+        }
+        Ok(())
     }
 
     /// Whether a lane in a folding row is unfolded.

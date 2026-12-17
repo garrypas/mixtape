@@ -38,7 +38,10 @@ pub fn find_ffmpeg(configured: Option<&Path>) -> Option<Ffmpeg> {
     if cfg!(target_os = "macos") {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
     }
+    // Only absolute folders: a relative PATH entry (e.g. ".") would run whatever "ffmpeg" is
+    // in the current folder.
     dirs.iter()
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(exe_name()))
         .filter(|p| p.is_file())
         .find_map(|p| check(&p))

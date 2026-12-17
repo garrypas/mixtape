@@ -11,6 +11,8 @@ use crate::IoError;
 pub const PROJECT_EXTENSION: &str = "djmix";
 const FORMAT: &str = "dj-mix-project";
 const VERSION: u32 = 1;
+/// Largest project file opened. Real ones are well under this, even with plugin settings.
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct SourceEntry {
@@ -59,6 +61,9 @@ pub fn save_project<'a>(
 /// Load a project. Source paths are made absolute; a source whose path doesn't exist but which
 /// is found at the same place relative to the project file is pointed there instead.
 pub fn load_project(path: &Path) -> Result<(Project, Vec<Source>), IoError> {
+    if std::fs::metadata(path)?.len() > MAX_FILE_BYTES {
+        return Err(IoError("This project file is too large to open.".into()));
+    }
     let bytes = std::fs::read(path)?;
     let file: ProjectFile = serde_json::from_slice(&bytes)
         .map_err(|e| IoError(format!("This isn't a readable project file ({e}).")))?;
@@ -88,6 +93,9 @@ pub fn load_project(path: &Path) -> Result<(Project, Vec<Source>), IoError> {
         })
         .collect();
     let mut project = file.project;
+    project
+        .validate(&sources)
+        .map_err(|e| IoError(format!("This project file can't be opened: {e}.")))?;
     project.normalise();
     Ok((project, sources))
 }
@@ -135,6 +143,44 @@ mod tests {
             relative_to(&dir.join("music/a.flac"), &dir),
             Some(PathBuf::from("music/a.flac"))
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A crafted or hand-edited project can't crash the app or reach playback with
+    /// nonsense values.
+    #[test]
+    fn untrusted_values_are_refused_or_fixed() {
+        let dir = std::env::temp_dir().join(format!("dj-proj-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = Editor::new();
+        let s = e.add_source(dir.join("a.flac"), 60.0, 44100, 2);
+        e.add_clip(0, s, 0.0).unwrap();
+        let path = dir.join("mix.djmix");
+        save_project(&path, e.project(), e.sources().values()).unwrap();
+        let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let load = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut v = good.clone();
+            edit(&mut v);
+            std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+            load_project(&path)
+        };
+        // A lane range with min > max (which would make clamping panic) is replaced.
+        let (p, _) = load(&|v| {
+            v["project"]["crossfader"]["range"]["min"] = 5.0.into();
+            v["project"]["crossfader"]["range"]["max"] = (-5.0).into();
+        })
+        .unwrap();
+        assert_eq!(p.crossfader.range, dj_core::LaneRange::CROSSFADER);
+        assert_eq!(p.crossfader.range.clamp(0.3), 0.3);
+        // Out-of-range values are refused.
+        fn clip(v: &mut serde_json::Value) -> &mut serde_json::Value {
+            &mut v["project"]["tracks"][0]["clips"][0]
+        }
+        assert!(load(&|v| v["sources"][0]["sample_rate"] = 0.into()).is_err());
+        assert!(load(&|v| clip(v)["target_bpm"] = 1e300.into()).is_err());
+        assert!(load(&|v| clip(v)["source_end"] = (-1.0).into()).is_err());
+        assert!(load(&|v| clip(v)["source"] = 999.into()).is_err());
+        assert!(load(&|_| ()).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

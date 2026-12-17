@@ -438,6 +438,14 @@ fn write_flac(path: &Path, s: &ExportSettings, pull: &mut Pull) -> Result<(), Io
     Ok(())
 }
 
+/// The output path as an FFmpeg URL, so a name starting with "-" or containing ":" (which
+/// FFmpeg would otherwise take as a protocol, e.g. "http:") is always a local file.
+fn ffmpeg_output(path: &Path) -> std::ffi::OsString {
+    let mut s = std::ffi::OsString::from("file:");
+    s.push(path);
+    s
+}
+
 fn write_ffmpeg(
     path: &Path,
     s: &ExportSettings,
@@ -470,7 +478,8 @@ fn write_ffmpeg(
         .arg("-ar")
         .arg(s.sample_rate.to_string())
         .args(extra)
-        .arg(path)
+        // "file:" so FFmpeg never reads the name as an option or another protocol.
+        .arg(ffmpeg_output(path))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

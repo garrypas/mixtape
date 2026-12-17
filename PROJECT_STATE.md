@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-16. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-17. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -23,6 +23,13 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
 
 ## Added in this round
+
+### Security review (2026-12-17)
+
+- Dependencies: `cargo update` (yanked serde 1.0.229 → 1.0.230 and others). `cargo audit` reports no vulnerabilities. `heapless` 0.8 (unsound, via `flacenc`, no newer flacenc) is accepted in `.cargo/audit.toml`: flacenc only uses `heapless::Vec`, not the affected types. Remaining warnings are unmaintained transitive crates with no fix (ttf-parser via egui fonts; zbus crates, Linux only).
+- Opening a project is hardened against crafted files: a 256 MiB size cap; `Project::validate` refuses out-of-range sample rates, channels, lengths, clip positions, tempos, loudness, unknown sources and too many plugins; `normalise` resets every lane's range (a crafted range made the app panic on open), sorts automation points and clamps gain and effect levels.
+- FFmpeg: relative PATH entries are skipped when looking for it, and the export file is passed as `file:<path>`.
+- CI runs `cargo audit`; the `security-checklist` skill is run after every change (see AGENTS.md).
 
 **Export fades (2026-12-16)**
 - The export dialog has a "Fade in and out (15 s)" checkbox, off by default. When on, the master output fades up over the first 15 s of the exported range (whole timeline or chosen range) and down over the last 15 s (each at most half the range), after the tape hiss so the file starts and ends silent. The fade curve is squared (gain = x²), which sounds even rather than jumping up at the start. Export only; playback is unchanged.

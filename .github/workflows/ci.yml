@@ -36,3 +36,19 @@ jobs:
       # themselves when FFmpeg isn't installed.
       - name: Test
         run: cargo test --workspace --release --locked
+
+  security-audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      # Fails on any dependency with a known vulnerability (RustSec advisory database).
+      # Warnings (unmaintained, unsound, yanked) are reported but don't fail the build; ones
+      # reviewed and accepted are listed in .cargo/audit.toml with the reason.
+      - name: cargo audit
+        run: cargo audit

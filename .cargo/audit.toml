@@ -1,0 +1,19 @@
+# cargo-audit configuration. Every ignored advisory needs a reason and a date reviewed.
+# Re-check these whenever the dependency that pulls them in is updated.
+
+[advisories]
+ignore = [
+    # heapless 0.8 (unsound, fixed in 0.9.4), pulled in by flacenc 0.5.1 (latest as of
+    # 2026-12-17). flacenc uses heapless only for fixed-size buffers in the encoder; none of
+    # the affected APIs (Treiber stack, Spsc, Deque, IndexMap, SortedLinkedList,
+    # FindMutView) are reachable from our FLAC export. Drop when flacenc moves to 0.9.
+    "RUSTSEC-2026-0574",
+    "RUSTSEC-2026-0575",
+    "RUSTSEC-2026-0576",
+    "RUSTSEC-2026-0577",
+    "RUSTSEC-2026-0578",
+    "RUSTSEC-2026-0579",
+    "RUSTSEC-2026-0580",
+    "RUSTSEC-2026-0581",
+    "RUSTSEC-2026-0582",
+]
