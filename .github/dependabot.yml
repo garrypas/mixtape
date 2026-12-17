@@ -1,0 +1,21 @@
+# Dependabot: security updates only.
+# open-pull-requests-limit: 0 turns off routine version-bump PRs; PRs for
+# vulnerable dependencies are still raised (needs "Dependabot alerts" and
+# "Dependabot security updates" enabled in the repository's settings).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
