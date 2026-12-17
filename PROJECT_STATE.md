@@ -9,8 +9,8 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 74 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
-- Toolchain: Rust 1.100, egui/eframe 0.38, Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
+- 91 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- Toolchain: Rust 1.100, egui/eframe 0.38, wgpu 30 (with naga's GLSL front end), ab_glyph 0.2, image 0.25 (JPEG/PNG), Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates
 
@@ -18,11 +18,23 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 |---|---|
 | `core` | Project model, editing rules, undo/redo, serde derives, EQ band filter parameters, loading from saved state, undoable source replacement. |
 | `engine` | Renderer (resampling, time-stretching, EQ, volume, crossfader, master), real-time `Player`, sample-accurate meter. |
-| `io` | Decoding (whole-file analysis and seekable streaming), BPM detection, waveforms, export (WAV, AIFF, FLAC native; MP3, M4A via FFmpeg), FFmpeg detection, project files, settings. |
+| `io` | Decoding (whole-file analysis and seekable streaming), tags and cover art, BPM detection, waveforms, export (WAV, AIFF, FLAC native; MP3, M4A, MP4 video via FFmpeg), FFmpeg detection, project files, settings. |
+| `video` | MP4 music video pictures: 17 GLSL effects on the GPU (wgpu), music follower and motion, per-song effect and look, mixes between effects, song captions with cover art. |
 | `plugins` | VST3 and Audio Unit hosting for the master channel: scanning (in a child process, cached), loading, processing, settings, editor windows, offline copies for export. |
-| `ui` | Full app: timeline, mixer, transport, file menu, export dialog, settings, missing-file controls. |
+| `ui` | Full app: timeline, mixer, transport, file menu, export dialog (audio and video), settings, missing-file controls. |
 
 ## Added in this round
+
+**MP4 music video export (2026-12-17)**
+- Export dialog: **MP4 video** format (needs FFmpeg with H.264, preferably libx264, and AAC), with Picture (720p, 1080p, 4K) and Frame rate (24, 25, 30, 60) choices, remembered in the app settings. AAC sample rate and bitrate as for M4A.
+- New `video` crate: 17 effects (11 ported from the Playlists app's visualiser: Kaleidoscope, Bloom, Tunnel, Starburst, Oil slick, Night drive, Lava lamp, Fireworks, Fractal, Electric, Spirograph; 6 new: Ripples, Plasma, Aurora, Vortex, Scope, Honeycomb), run as GLSL on the GPU through wgpu off screen.
+- Each song gets its own effect (dealt so all are used before any repeats) and a random tint, variation (mirror/petal/arm/tile counts), mirroring, zoom and start point, from a seed that changes per export.
+- Movement follows each song's tempo: beat pulses on its BPM grid (nudged to the beats heard; from the sound if there's no BPM), drift scaled gently by tempo, energy and bass/mid/treble from the mix. Flash limits from Playlists kept (pulses and cuts at least 0.35 s apart, no beat flashes during cuts).
+- Overlapping songs mix their effects over the overlap, cutting on the incoming song's beats; a song that ends inside an earlier one hands back to it. Otherwise a 1 s fade.
+- Captions: as each song comes in, artist / "title" / album at the bottom left, with the file's cover art, for 8 s (tags, else the file name, splitting "Artist - Title").
+- With the export's fade option on, the picture fades from and to black over the same 15 s as the audio.
+- How it runs: the mix is rendered to a temporary 24-bit WAV (deleted afterwards), then drawn a frame at a time and piped as raw RGBA into FFmpeg with the WAV (libx264 `-preset fast -crf 19`, else VideoToolbox/Media Foundation by bitrate; BT.709; `+faststart`). Progress shows "Rendering the audio…" then "Drawing the video…"; Cancel works in both.
+- Checked: all 17 effects rendered and looked at (stills example); a real two-song mix (133 and 125 BPM, 20 s overlap, fades, one file with cover art) exported to a 120 s 720p MP4 in about 10 s on an M3 Max, video and audio both exactly 120 s; pulses measured at the songs' tempos (within 30 fps quantisation); captions, mix, cover art and fades looked at in extracted frames.
 
 ### Security review (2026-12-17)
 
@@ -158,6 +170,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - BPM detection: a coarse autocorrelation estimate, then refined over the whole track with a Fourier comb (beat frequency plus 8 harmonics) to about 0.005 BPM. The onset envelope is low-passed before decimating, so sustained bass ripple can't alias into the comb. On real tracks, the two halves of a track analysed separately agree to within 0.005 BPM. Estimates under 90 BPM are doubled, since half-time is the usual error. Tracks whose tempo really changes (live drums, tempo ramps) aren't modelled. Set `DJ_BPM_DEBUG=1` to print how well the beat grid fits.
 - Projects saved before this change keep their old, less precise detected BPMs (saved BPMs aren't re-detected on load). Re-import those files to get the new values.
 - Loudness matching uses plain RMS over the whole file (not LUFS), so long quiet intros or outros pull the measurement down. Boosting a quiet file can push peaks past full scale; there's no limiter. Until analysis finishes, a clip plays at its file's own level.
+- MP4 video: the export dialog's new rows haven't been clicked through by hand (the same pipeline was run end to end from a test program). Drawn on macOS (Metal) only; Windows (DX12/Vulkan) and machines without a usable GPU (export then fails with a message) are untested. Not checked against a photosensitivity standard. 1080p/4K export speed is limited by x264. Captions use egui's Ubuntu Light font, so scripts it lacks (e.g. CJK) show as boxes. The temporary WAV needs about 1 GB of free space per hour of mix.
 - File drops: winit reports no pointer position during a drag, so the app reads it from the OS (AppKit on macOS, `GetCursorPos` on Windows). The Windows path hasn't been built or tested on Windows yet.
 
 ## Suggested next steps
@@ -165,4 +178,5 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 1. Listen: tempo changes at each quality, Preserve key on real tracks, EQ kills and boosts, crossfader curves.
 2. Click through save/load, export (all formats) and missing-file replacement by hand.
 3. Test on Windows, including VST3 plugins and their windows.
-4. Click through the master plugin slots by hand with a few plugins (FabFilter, Apple AUs, a free VST3 on Windows); check settings survive save and reopen.
+4. Export an MP4 from the app by hand (1080p and 4K, with and without fades) and watch it through; try it on Windows.
+5. Click through the master plugin slots by hand with a few plugins (FabFilter, Apple AUs, a free VST3 on Windows); check settings survive save and reopen.

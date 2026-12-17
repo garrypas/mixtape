@@ -1,4 +1,4 @@
-//! Finding FFmpeg (optional) and the MP3/AAC encoders it offers.
+//! Finding FFmpeg (optional) and the MP3/AAC/H.264 encoders it offers.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,13 +9,15 @@ pub struct Ffmpeg {
     pub version: String,
     pub mp3_encoder: Option<String>,
     pub aac_encoder: Option<String>,
+    /// For MP4 video.
+    pub h264_encoder: Option<String>,
 }
 
 /// How to get FFmpeg, shown when it's missing.
 pub const INSTALL_HELP: &str = if cfg!(target_os = "macos") {
-    "MP3 and M4A export need FFmpeg. Install it with Homebrew (brew install ffmpeg), or download it from ffmpeg.org, then restart the app or set its location in Settings."
+    "MP3, M4A and MP4 export need FFmpeg. Install it with Homebrew (brew install ffmpeg), or download it from ffmpeg.org, then restart the app or set its location in Settings."
 } else {
-    "MP3 and M4A export need FFmpeg. Install it with winget (winget install ffmpeg) or download it from ffmpeg.org, then restart the app or set its location in Settings."
+    "MP3, M4A and MP4 export need FFmpeg. Install it with winget (winget install ffmpeg) or download it from ffmpeg.org, then restart the app or set its location in Settings."
 };
 
 fn exe_name() -> &'static str {
@@ -78,10 +80,16 @@ fn check(path: &Path) -> Option<Ffmpeg> {
         .into_iter()
         .find(|e| has(e))
         .map(String::from);
+    // libx264 makes the best pictures; otherwise the system's own encoder.
+    let h264_encoder = ["libx264", "h264_videotoolbox", "h264_mf"]
+        .into_iter()
+        .find(|e| has(e))
+        .map(String::from);
     Some(Ffmpeg {
         path: path.to_path_buf(),
         version,
         mp3_encoder,
         aac_encoder,
+        h264_encoder,
     })
 }

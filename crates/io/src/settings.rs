@@ -14,8 +14,28 @@ pub struct Settings {
     /// FFmpeg to use instead of searching the PATH.
     pub ffmpeg_path: Option<PathBuf>,
     pub export: ExportSettings,
+    /// Picture size and frame rate for MP4 (music video) export.
+    pub video: VideoPrefs,
     /// EQ tuning for both EQ modes (application-wide, not saved in projects).
     pub eq: EqSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoPrefs {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Default for VideoPrefs {
+    fn default() -> Self {
+        VideoPrefs {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+        }
+    }
 }
 
 fn settings_path() -> Option<PathBuf> {

@@ -1,4 +1,5 @@
-//! Print probe info, analysis time and detected BPM for audio files.
+//! Print probe info, analysis time, detected BPM and tags (title, artist, album, cover size)
+//! for audio files.
 //! Usage: cargo run -p dj-io --release --example analyse -- <files...>
 
 fn main() {
@@ -19,5 +20,13 @@ fn main() {
             ),
             Err(e) => println!("{arg}: error: {e}"),
         }
+        let t = dj_io::read_tags(path);
+        println!(
+            "  tags: title {:?}, artist {:?}, album {:?}, cover {:?}",
+            t.title,
+            t.artist,
+            t.album,
+            t.artwork.map(|a| (a.width, a.height))
+        );
     }
 }

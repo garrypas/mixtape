@@ -14,18 +14,20 @@ The app is layered so the UI can be replaced without touching the rest. Use a Ca
 - **engine**: real-time playback and offline rendering (resampling, time-stretching, EQ, crossfader, volume, metering). Runs on its own audio thread and never blocks on the UI.
 - **io**: decoding input files, BPM detection, waveform data, export encoding (native and FFmpeg), and project save/load.
 - **plugins**: hosting third-party audio plugins (VST3 on macOS and Windows, Audio Units on macOS) for the master channel: scanning, loading, processing, settings and their editor windows.
+- **video**: the MP4 music video's pictures: visual effects (GLSL shaders run with wgpu) that follow the mix's beat and energy, a different effect and look per song, and song captions. Takes the rendered audio a frame at a time and returns RGBA frames; reads no files and runs no processes.
 - **ui**: the egui (eframe) front end. It only reads state and sends commands through the public APIs of the other layers. It holds no business logic.
 
-Dependencies point downwards only: `ui` depends on `engine`, `io`, `plugins` and `core`; `engine`, `io` and `plugins` depend on `core`; `core` depends on none of them. Nothing depends on `ui`. Replacing the UI should mean writing a new `ui` crate and nothing else.
+Dependencies point downwards only: `ui` depends on `engine`, `io`, `plugins`, `video` and `core`; `engine`, `io`, `plugins` and `video` depend on `core`; `core` depends on none of them. Nothing depends on `ui`. Replacing the UI should mean writing a new `ui` crate and nothing else.
 
 ### Building and running
 
 - Run the app: `cargo run -p dj-ui --release` (the binary is named `Mixtape`, so that name shows in the Dock and task manager)
 - Run tests: `cargo test --workspace`
-- Analyse audio files from the command line: `cargo run -p dj-io --release --example analyse -- <files...>`
+- Analyse audio files from the command line (probe, BPM, loudness, tags and cover size): `cargo run -p dj-io --release --example analyse -- <files...>`
 - Tests that need an audio device, and a render benchmark, are ignored by default: `cargo test -p dj-engine --release -- --ignored --nocapture`
+- See every visual effect (needs a GPU): `cargo run -p dj-video --release --example stills -- <folder> [effect id...]` saves pictures of each; look at them (see the `visual-effects` skill).
 - Try plugin hosting from the command line (scans, then runs a loud sine through each matching plugin): `cargo run -p dj-plugins --example probe -- "Pro-L 2"`
-- CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) builds and runs the tests on macOS and Windows for every push and pull request, and runs `cargo audit` (fails on any known vulnerability; reviewed exceptions are in [.cargo/audit.toml](.cargo/audit.toml)). FFmpeg isn't installed there, so the MP3/M4A export tests skip themselves.
+- CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) builds and runs the tests on macOS and Windows for every push and pull request, and runs `cargo audit` (fails on any known vulnerability; reviewed exceptions are in [.cargo/audit.toml](.cargo/audit.toml)). FFmpeg isn't installed there, so the MP3/M4A/MP4 export tests skip themselves; the shaders are checked by compiling them with naga (no GPU needed).
 - Dependency audit locally: `cargo audit` (install with `cargo install cargo-audit --locked`).
 - Dependabot: [.github/dependabot.yml](.github/dependabot.yml) raises PRs only for vulnerable Cargo crates and GitHub Actions (routine version bumps are off). It relies on Dependabot alerts and security updates being enabled in the repository settings.
 - Releases: pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](.github/workflows/release.yml), which tests, then builds a universal macOS DMG ([packaging/macos/build-dmg.sh](packaging/macos/build-dmg.sh)) and a Windows installer (Inno Setup, [packaging/windows/mixtape.iss](packaging/windows/mixtape.iss)) and publishes them as a GitHub release. Developer ID builds are signed with [packaging/macos/entitlements.plist](packaging/macos/entitlements.plist) (`disable-library-validation`, needed to load third-party plugins under the hardened runtime). macOS signing and notarization happen only if the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are set; otherwise the app is ad-hoc signed. The bundle ID comes from the `MACOS_BUNDLE_ID` repository variable.
@@ -52,9 +54,16 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `decode.rs`: Symphonia probing and import analysis (loudness, BPM, waveform).
   - `stream.rs`: `StreamDecoder`, sequential decoding with sample-accurate seeking for playback/export.
   - `bpm.rs`: tempo detection and beat grid. `waveform.rs`: multi-resolution min/max/RMS summary.
-  - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A. `ffmpeg.rs`: finding FFmpeg and its encoders.
-  - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path).
+  - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A; `ExportFormat::Mp4` (a video, exported via `video.rs`). `ffmpeg.rs`: finding FFmpeg and its encoders (MP3, AAC, H.264).
+  - `video.rs`: `VideoEncoder`, raw RGBA frames + the mix's WAV → H.264/AAC MP4 via FFmpeg. `tags.rs`: `read_tags` (title, artist, album, cover art; JPEG/PNG decoded with limits).
+  - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path, last export and video settings).
   - `examples/analyse.rs`: command-line analysis.
+- `crates/video/src/`
+  - `lib.rs`: `Visualiser` (audio in, a frame at a time; RGBA frames out), `VideoPlan`, `VideoSettings`, `RESOLUTIONS`, `FRAME_RATES`.
+  - `effects.rs`: the GLSL effects (`EFFECTS`) and the shared prelude. `gpu.rs`: wgpu off-screen drawing, trails, mixing two effects, caption overlay, fade, readback.
+  - `levels.rs`: spectrum analyser and `MusicFollower` (bass/mid/treble/energy/beat; beats from the song's grid or the sound). `motion.rs`: `MotionFollower` (phase, kick, swing, ripple).
+  - `plan.rs`: songs from the project, who's in charge when (`reigns`), per-song looks, mixing between effects, caption timing. `caption.rs`: the song caption (text and cover art), drawn on the CPU.
+  - `examples/stills.rs`: pictures of every effect, for looking at.
 - `crates/plugins/src/`
   - `lib.rs`: `Host` (one running plugin per slot, kept in step with the project; editor windows; offline copies for export), `Chain` (what the renderer calls), the `Backend`/`Editor` traits.
   - `scan.rs`: finding plugins, VST3 bundles opened in a child process (`--scan-vst3`), cache in the settings folder (`plugins.json`).
@@ -67,6 +76,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `timeline.rs`: ruler, tracks, clip drawing and dragging, selection, zoom, automation lanes.
   - `widgets.rs`: knob, crossfader, level meter drawing and value formatting.
   - `files.rs`: open/save, missing sources and replacement, export dialog/job, settings window.
+  - `video_export.rs`: the MP4 export job (mix → temporary WAV → `Visualiser` frames → `VideoEncoder`), caption text from tags or the file name.
   - `plugins.rs`: master plugin slots in the mixer, plugin picker, background scan, keeping the host in step with the project.
   - `audio.rs`: `FileOpener` (engine ↔ io bridge), `ChainFx` (engine ↔ plugins bridge). `os_pointer.rs`: OS pointer position for file drops.
 
@@ -89,6 +99,7 @@ See [PROJECT_STATE.md](PROJECT_STATE.md). Keep it up to date as part of feature 
 ### How the layers fit together
 
 - `engine` doesn't decode files: it reads them through its `SourceOpener`/`AudioSource` traits, and `ui` plugs in `io`'s `StreamDecoder`. This keeps `engine` and `io` independent.
+- `video` doesn't read files or run FFmpeg: `ui` renders the mix to a temporary WAV, reads each song's tags with `io`, feeds the audio to `video`'s `Visualiser` a frame at a time, and passes the frames to `io`'s `VideoEncoder`.
 - In the same way, `engine` doesn't host plugins: it runs the master chain through its `MasterFx` trait, and `ui` plugs in a `plugins::Chain`.
 - `engine::Renderer` renders a `Snapshot` (a copy of the project and sources). Playback (`Player`) and export use the same renderer, so an export sounds exactly like playback.
 - `Player` runs the renderer on a render thread that fills a ring buffer. The audio callback only drains it and measures the meter; it never locks or allocates.
@@ -246,11 +257,17 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
 
 ## Export
 
-- Formats: FLAC, WAV, AIFF, M4A, MP3.
+- Formats: FLAC, WAV, AIFF, M4A, MP3, and MP4 (a music video, below).
 - FLAC, WAV and AIFF are encoded natively in Rust and are always available.
-- MP3 and M4A use FFmpeg, which is an optional install. Use the system FFmpeg if found on the PATH, or at a user-configured path in settings. If FFmpeg is not available, the MP3 and M4A options are disabled, with a message telling the user how to install FFmpeg.
+- MP3, M4A and MP4 use FFmpeg, which is an optional install. Use the system FFmpeg if found on the PATH, or at a user-configured path in settings. If FFmpeg (or the encoder a format needs) is not available, those options are disabled, with a message telling the user how to install FFmpeg.
 - Offer the full range of sample rates, bit depths and MP3/M4A bitrates supported on the host.
 - By default the whole timeline is exported. The user can choose a time range to export instead.
+- **MP4 music video** (needs FFmpeg with an H.264 encoder, preferably libx264, and AAC): the mix's audio with visual effects like Windows Media Player's (see the `visual-effects` skill). Picture size 720p, 1080p (default) or 4K; 24, 25, 30 (default) or 60 fps; AAC sample rate and bitrate as for M4A.
+  - A bank of effects (17), and each song gets a different one, plus a random tint, variation, mirroring, zoom and starting point, so no two songs (or exports) look alike. Effects are dealt so all are used before any repeats, never the same twice in a row.
+  - The movement fits each song's tempo: pulses on its beat grid (BPM and downbeat, nudged to the beats heard), faster drift for faster songs, livelier in energetic passages. Flash limits: at most about three pulses or cuts a second.
+  - Where songs overlap, the effects mix over the overlap, cutting between them on the incoming song's beats; otherwise a quick fade.
+  - As each new song comes in, its title is shown at the bottom left like an old music video's caption: artist, "title", album, with the file's cover art if it has any (tags, else the file name). Shown for 8 s.
+  - With fades on, the picture fades in and out over the same 15 s as the audio.
 - **Fades:** an export option (off by default) fades the master output up over the first 15 seconds of the exported range and down over the last 15 (each at most half the range). It's applied to the final output, tape hiss included, so the file starts and ends in silence. It only affects export, not playback. The choice is saved in the project file (not an undo step), so the next export starts with it.
 
 ## Projects
@@ -284,6 +301,7 @@ Current skills:
 - `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the DJM-750MK2 Color FX (Dub Echo, Sweep, Noise, Filter), with sources and confidence.
 - `audio-dsp`: the resampler, time-stretch, BPM detection, loudness, vinyl crackle, tape hiss and meter: algorithms, key constants and where they live.
 - `security-checklist`: the security review to run after each change: dependency audit, trust boundaries (project files, audio files, plugins, FFmpeg) and their rules, last full review.
+- `visual-effects`: the MP4 export's visual effects: shaders, how they follow the music, per-song looks, mixes, captions, flash-safety limits, and how to see them.
 - `plugin-hosting`: how the app hosts VST3 and Audio Unit plugins, and the platform details found while building it (scan, ids, threading, state, editors, signing).
 
 ## Open questions

@@ -1,0 +1,18 @@
+[package]
+name = "dj-video"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ab_glyph = "0.2.32"
+bytemuck = "1.25.2"
+dj-core = { version = "0.1.0", path = "../core" }
+# The font egui ships (Ubuntu Light), for the song captions.
+epaint_default_fonts = "0.38.1"
+pollster = "1.0.3"
+rustfft = "6.4.1"
+wgpu = { version = "30.0.2", features = ["glsl"] }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+naga = { version = "30.0.2", features = ["glsl-in"] }

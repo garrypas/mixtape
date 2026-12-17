@@ -19,6 +19,8 @@ pub enum ExportFormat {
     Aiff,
     Mp3,
     M4a,
+    /// A music video: the mix with visual effects (see `dj-video`), H.264 and AAC.
+    Mp4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,12 +63,13 @@ const MP3_BITRATES: [u32; 14] = [
 const AAC_BITRATES: [u32; 9] = [64, 96, 128, 160, 192, 224, 256, 288, 320];
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 5] = [
+    pub const ALL: [ExportFormat; 6] = [
         ExportFormat::Flac,
         ExportFormat::Wav,
         ExportFormat::Aiff,
         ExportFormat::Mp3,
         ExportFormat::M4a,
+        ExportFormat::Mp4,
     ];
 
     pub fn label(self) -> &'static str {
@@ -76,6 +79,7 @@ impl ExportFormat {
             ExportFormat::Aiff => "AIFF",
             ExportFormat::Mp3 => "MP3",
             ExportFormat::M4a => "M4A (AAC)",
+            ExportFormat::Mp4 => "MP4 video",
         }
     }
 
@@ -86,11 +90,20 @@ impl ExportFormat {
             ExportFormat::Aiff => "aiff",
             ExportFormat::Mp3 => "mp3",
             ExportFormat::M4a => "m4a",
+            ExportFormat::Mp4 => "mp4",
         }
     }
 
     pub fn needs_ffmpeg(self) -> bool {
-        matches!(self, ExportFormat::Mp3 | ExportFormat::M4a)
+        matches!(
+            self,
+            ExportFormat::Mp3 | ExportFormat::M4a | ExportFormat::Mp4
+        )
+    }
+
+    /// A video: exported with [`crate::VideoEncoder`], not [`export`].
+    pub fn is_video(self) -> bool {
+        self == ExportFormat::Mp4
     }
 
     /// Whether this format can be exported with the FFmpeg found (if any).
@@ -98,6 +111,9 @@ impl ExportFormat {
         match self {
             ExportFormat::Mp3 => ffmpeg.is_some_and(|f| f.mp3_encoder.is_some()),
             ExportFormat::M4a => ffmpeg.is_some_and(|f| f.aac_encoder.is_some()),
+            ExportFormat::Mp4 => {
+                ffmpeg.is_some_and(|f| f.aac_encoder.is_some() && f.h264_encoder.is_some())
+            }
             _ => true,
         }
     }
@@ -105,7 +121,7 @@ impl ExportFormat {
     pub fn sample_rates(self) -> &'static [u32] {
         match self {
             ExportFormat::Mp3 => &MP3_RATES,
-            ExportFormat::M4a => &AAC_RATES,
+            ExportFormat::M4a | ExportFormat::Mp4 => &AAC_RATES,
             _ => &NATIVE_RATES,
         }
     }
@@ -115,7 +131,7 @@ impl ExportFormat {
             ExportFormat::Flac => &[BitDepth::I16, BitDepth::I24],
             ExportFormat::Wav => &[BitDepth::I16, BitDepth::I24, BitDepth::I32, BitDepth::F32],
             ExportFormat::Aiff => &[BitDepth::I16, BitDepth::I24, BitDepth::I32],
-            ExportFormat::Mp3 | ExportFormat::M4a => &[],
+            ExportFormat::Mp3 | ExportFormat::M4a | ExportFormat::Mp4 => &[],
         }
     }
 
@@ -125,7 +141,7 @@ impl ExportFormat {
             // MPEG-2/2.5 layer III (below 32 kHz) tops out at 160 kbit/s.
             ExportFormat::Mp3 if sample_rate < 32000 => &MP3_BITRATES[..10],
             ExportFormat::Mp3 => &MP3_BITRATES,
-            ExportFormat::M4a => &AAC_BITRATES,
+            ExportFormat::M4a | ExportFormat::Mp4 => &AAC_BITRATES,
             _ => &[],
         }
     }
@@ -188,13 +204,7 @@ pub fn export(
     protected: &[PathBuf],
     pull: &mut Pull,
 ) -> Result<(), IoError> {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let target = canon(path);
-    if protected.iter().any(|p| canon(p) == target) {
-        return Err(IoError(
-            "That file is one of the mix's source files. Source files are never overwritten: choose another name.".into(),
-        ));
-    }
+    refuse_sources(path, protected)?;
     let tmp = path.with_extension(format!("{}.part", settings.format.extension()));
     let result = match settings.format {
         ExportFormat::Wav => write_wav(&tmp, settings, pull),
@@ -204,6 +214,7 @@ pub fn export(
             let f = ffmpeg.ok_or_else(|| IoError("FFmpeg isn't available.".into()))?;
             write_ffmpeg(&tmp, settings, f, pull)
         }
+        ExportFormat::Mp4 => Err(IoError("Videos are exported with VideoEncoder.".into())),
     };
     match result {
         Ok(()) => {
@@ -215,6 +226,18 @@ pub fn export(
             Err(e)
         }
     }
+}
+
+/// Refuses to write over any of `protected` (the project's source files).
+pub(crate) fn refuse_sources(path: &Path, protected: &[PathBuf]) -> Result<(), IoError> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let target = canon(path);
+    if protected.iter().any(|p| canon(p) == target) {
+        return Err(IoError(
+            "That file is one of the mix's source files. Source files are never overwritten: choose another name.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Converts float samples to integers with TPDF dither.
@@ -440,7 +463,7 @@ fn write_flac(path: &Path, s: &ExportSettings, pull: &mut Pull) -> Result<(), Io
 
 /// The output path as an FFmpeg URL, so a name starting with "-" or containing ":" (which
 /// FFmpeg would otherwise take as a protocol, e.g. "http:") is always a local file.
-fn ffmpeg_output(path: &Path) -> std::ffi::OsString {
+pub(crate) fn ffmpeg_output(path: &Path) -> std::ffi::OsString {
     let mut s = std::ffi::OsString::from("file:");
     s.push(path);
     s

@@ -27,7 +27,7 @@ Your music files are never changed. Every edit is stored in the project and appl
 - **A DJ mixer.** Crossfader with a choice of curves, 3- or 4-band EQ, a filter knob per channel, and volume.
 - **Automation.** Draw the mixer's moves on the timeline and adjust them until they're right.
 - **Even loudness.** Songs are brought to roughly the same level automatically, and you can adjust each one.
-- **Export.** FLAC, WAV and AIFF, plus MP3 and M4A with [FFmpeg](https://ffmpeg.org) installed.
+- **Export.** FLAC, WAV and AIFF, plus MP3 and M4A with [FFmpeg](https://ffmpeg.org) installed. Or an MP4 music video: visual effects that move with the music, a different one for each song, and each song's title and cover art as it comes in.
 
 It reads MP3, FLAC, WAV, AIFF and M4A.
 
@@ -62,6 +62,7 @@ Mixtape is written in Rust, as a workspace with one crate per layer, so the UI c
 | [`core`](crates/core) | Project model, editing rules, undo and redo |
 | [`engine`](crates/engine) | Real-time playback and rendering |
 | [`io`](crates/io) | Decoding, BPM detection, export, saving and loading |
+| [`video`](crates/video) | Visual effects for the music video export |
 | [`ui`](crates/ui) | The egui front end |
 
 Run the tests with `cargo test --workspace`. See [AGENTS.md](AGENTS.md) for the full requirements and architecture.

@@ -14,6 +14,7 @@ dj-core = { version = "0.1.0", path = "../core" }
 dj-engine = { version = "0.1.0", path = "../engine" }
 dj-io = { version = "0.1.0", path = "../io" }
 dj-plugins = { version = "0.1.0", path = "../plugins" }
+dj-video = { version = "0.1.0", path = "../video" }
 eframe = "0.38.0"
 rfd = "0.18.0"
 

@@ -1,7 +1,7 @@
 //! Project files, missing source files, export and settings.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
@@ -11,7 +11,7 @@ use dj_core::{
     BandSettings, ClipId, EXPORT_FADE_SECS, Editor, EqMode, EqSettings, ShelfSlope, SourceId,
 };
 use dj_engine::{MasterFx, Renderer};
-use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION};
+use dj_io::{ExportFormat, ExportSettings, PROJECT_EXTENSION, VideoPrefs};
 
 use crate::App;
 use crate::timeline::fmt_time;
@@ -29,6 +29,8 @@ pub struct ExportDialog {
     pub whole: bool,
     pub from: String,
     pub to: String,
+    /// Picture size and frame rate, for MP4.
+    pub video: VideoPrefs,
 }
 
 pub struct ExportJob {
@@ -36,6 +38,8 @@ pub struct ExportJob {
     pub done: Arc<AtomicU64>,
     pub total: u64,
     pub cancel: Arc<AtomicBool>,
+    /// For a video: which stage it's at ([`STAGES`]).
+    pub stage: Option<Arc<AtomicU8>>,
     /// The result, and the export's master plugins (released on the main thread, where they
     /// were made).
     pub result: mpsc::Receiver<ExportDone>,
@@ -356,7 +360,21 @@ impl App {
             whole: true,
             from: fmt_time(0.0),
             to: fmt_time(self.project_end()),
+            video: self.video_prefs(),
         });
+    }
+
+    /// The saved video settings, if they're ones the dialog offers (else the defaults).
+    fn video_prefs(&self) -> VideoPrefs {
+        let v = self.settings.video;
+        let size_ok = dj_video::RESOLUTIONS
+            .iter()
+            .any(|r| (r.0, r.1) == (v.width, v.height));
+        if size_ok && dj_video::FRAME_RATES.contains(&v.fps) {
+            v
+        } else {
+            VideoPrefs::default()
+        }
     }
 
     pub fn export_window(&mut self, ctx: &egui::Context) {
@@ -367,6 +385,10 @@ impl App {
                 ui.set_width(360.0);
                 ui.heading("Exporting…");
                 ui.label(job.path.display().to_string());
+                if let Some(stage) = &job.stage {
+                    let s = STAGES[(stage.load(Ordering::Relaxed) as usize).min(STAGES.len() - 1)];
+                    ui.label(RichText::new(s).weak());
+                }
                 ui.add(egui::ProgressBar::new(frac).show_percentage());
                 cancel = ui.button("Cancel").clicked();
             });
@@ -475,6 +497,38 @@ impl App {
                         ui.end_row();
                     }
 
+                    if d.settings.format.is_video() {
+                        ui.label("Picture");
+                        let size = (d.video.width, d.video.height);
+                        let label = dj_video::RESOLUTIONS
+                            .iter()
+                            .find(|r| (r.0, r.1) == size)
+                            .map_or("?", |r| r.2);
+                        egui::ComboBox::from_id_salt("exp_size")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (w, h, label) in dj_video::RESOLUTIONS {
+                                    if ui.selectable_label(size == (w, h), label).clicked() {
+                                        (d.video.width, d.video.height) = (w, h);
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Frame rate");
+                        egui::ComboBox::from_id_salt("exp_fps")
+                            .selected_text(format!("{} fps", d.video.fps))
+                            .show_ui(ui, |ui| {
+                                for fps in dj_video::FRAME_RATES {
+                                    ui.selectable_value(
+                                        &mut d.video.fps,
+                                        fps,
+                                        format!("{fps} fps"),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                    }
+
                     ui.label("Range");
                     ui.vertical(|ui| {
                         ui.radio_value(&mut d.whole, true, "Whole timeline");
@@ -500,13 +554,31 @@ impl App {
                     )
                     .on_hover_text(
                         "Fade the master output up over the start of the range and down over \
-                         the end. Remembered with the project.",
+                         the end (and a video's picture with it). Remembered with the project.",
                     );
                     ui.end_row();
                 });
             if ff.is_none() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(dj_io::FFMPEG_INSTALL_HELP).weak().small());
+            } else if !ExportFormat::Mp4.available(ff) {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("MP4 video needs an FFmpeg with an H.264 encoder (libx264).")
+                        .weak()
+                        .small(),
+                );
+            }
+            if d.settings.format.is_video() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Each song gets its own visual effect, moving with the music, and its \
+                         title (and cover art) as it comes in.",
+                    )
+                    .weak()
+                    .small(),
+                );
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -540,6 +612,7 @@ impl App {
                 }
             }
         };
+        let video = d.video;
         let ext = settings.format.extension();
         let Some(mut path) = rfd::FileDialog::new()
             .set_title("Export mix")
@@ -557,7 +630,14 @@ impl App {
         }
         self.export_dialog = None;
         self.settings.export = settings;
+        if settings.format.is_video() {
+            self.settings.video = video;
+        }
         self.settings.save();
+        if settings.format.is_video() {
+            self.start_video_export(path, settings, video, from, to);
+            return;
+        }
 
         let rate = settings.sample_rate;
         let total = ((to - from) * rate as f64).round() as u64;
@@ -600,6 +680,7 @@ impl App {
             done,
             total,
             cancel,
+            stage: None,
             result: rx,
         });
     }
@@ -789,7 +870,10 @@ fn eq_mode_settings(ui: &mut egui::Ui, mode: EqMode, open: bool, eq: &mut EqSett
         });
 }
 
-const CANCELLED: &str = "Export cancelled.";
+pub const CANCELLED: &str = "Export cancelled.";
+
+/// What a video export is doing, by stage.
+pub const STAGES: [&str; 2] = ["Rendering the audio…", "Drawing the video…"];
 
 #[cfg(test)]
 mod tests {
