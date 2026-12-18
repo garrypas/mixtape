@@ -157,7 +157,8 @@ mod tests {
         e.add_clip(0, s, 0.0).unwrap();
         let path = dir.join("mix.djmix");
         save_project(&path, e.project(), e.sources().values()).unwrap();
-        let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let good: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let load = |edit: &dyn Fn(&mut serde_json::Value)| {
             let mut v = good.clone();
             edit(&mut v);

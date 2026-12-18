@@ -9,8 +9,29 @@ pub struct Ffmpeg {
     pub version: String,
     pub mp3_encoder: Option<String>,
     pub aac_encoder: Option<String>,
-    /// For MP4 video.
+    /// For MP4 video: the best-quality H.264 encoder (libx264 if there is one).
     pub h264_encoder: Option<String>,
+    /// A hardware H.264 encoder that was tried and works on this machine (the Mac's media
+    /// engine, or the graphics card's on Windows): far lighter on the CPU than libx264.
+    pub h264_hardware: Option<String>,
+}
+
+/// Hardware H.264 encoders to try, best first.
+const HARDWARE_H264: &[&str] = if cfg!(target_os = "macos") {
+    &["h264_videotoolbox"]
+} else if cfg!(windows) {
+    &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"]
+} else {
+    &[]
+};
+
+/// Options that make `encoder` run on the hardware, or fail if it can't.
+pub(crate) fn hardware_only(encoder: &str) -> &'static [&'static str] {
+    match encoder {
+        "h264_videotoolbox" => &["-allow_sw", "0"],
+        "h264_mf" => &["-hw_encoding", "1"],
+        _ => &[],
+    }
 }
 
 /// How to get FFmpeg, shown when it's missing.
@@ -85,11 +106,54 @@ fn check(path: &Path) -> Option<Ffmpeg> {
         .into_iter()
         .find(|e| has(e))
         .map(String::from);
+    let h264_hardware = hardware_h264(path, &has);
     Some(Ffmpeg {
         path: path.to_path_buf(),
         version,
         mp3_encoder,
         aac_encoder,
         h264_encoder,
+        h264_hardware,
     })
+}
+
+/// The first hardware H.264 encoder that can encode a test picture. An encoder being listed
+/// doesn't mean it works (e.g. NVENC without an NVIDIA card), so each is tried, all at once.
+fn hardware_h264(path: &Path, has: &dyn Fn(&str) -> bool) -> Option<String> {
+    let tries: Vec<_> = HARDWARE_H264
+        .iter()
+        .copied()
+        .filter(|e| has(e))
+        .map(|e| {
+            let path = path.to_path_buf();
+            let handle = std::thread::spawn(move || {
+                let mut args = vec![
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=640x360:r=30",
+                    "-frames:v",
+                    "3",
+                    "-pix_fmt",
+                    "nv12",
+                    "-c:v",
+                    e,
+                ];
+                args.extend_from_slice(hardware_only(e));
+                args.extend_from_slice(&["-f", "null", "-"]);
+                run(&path, &args).is_some()
+            });
+            (e, handle)
+        })
+        .collect();
+    tries
+        .into_iter()
+        .map(|(e, h)| (e, h.join().unwrap_or(false)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .find(|&(_, ok)| ok)
+        .map(|(e, _)| e.to_string())
 }

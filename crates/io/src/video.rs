@@ -18,6 +18,9 @@ pub struct VideoFormat {
     /// Of the audio file, and the AAC encoded from it (kbit/s).
     pub sample_rate: u32,
     pub audio_bitrate: u32,
+    /// Encode on the hardware ([`Ffmpeg::h264_hardware`]) if there is one, which keeps the
+    /// CPU (and fans) quiet; else with [`Ffmpeg::h264_encoder`].
+    pub hardware: bool,
 }
 
 /// Writes to a temporary file, renamed into place by [`VideoEncoder::finish`]; dropped without
@@ -43,21 +46,29 @@ impl VideoEncoder {
         protected: &[PathBuf],
     ) -> Result<Self, IoError> {
         refuse_sources(path, protected)?;
-        let video = ff
-            .h264_encoder
-            .as_deref()
+        let hardware = ff.h264_hardware.as_deref().filter(|_| format.hardware);
+        let video = hardware
+            .or(ff.h264_encoder.as_deref())
             .ok_or_else(|| IoError("This FFmpeg has no H.264 encoder.".into()))?;
         let aac = ff.aac_encoder.as_deref().unwrap_or("aac");
         let tmp = path.with_extension("mp4.part");
         let (w, h, fps) = (format.width, format.height, format.fps);
-        // About 0.12 bits a pixel, for the encoders that take a bitrate.
+        // For the encoders that take a bitrate: about 0.12 bits a pixel, or 0.2 for hardware
+        // encoders, which need more for the same picture (the effects are full of detail).
+        let per_pixel = if hardware.is_some() { 20 } else { 12 };
         let bitrate = format!(
             "{}k",
-            (w as u64 * h as u64 * fps as u64 * 12 / 100_000).max(2000)
+            (w as u64 * h as u64 * fps as u64 * per_pixel / 100_000).max(2000)
         );
         let quality: Vec<&str> = match video {
             "libx264" => vec!["-preset", "fast", "-crf", "19"],
             _ => vec!["-b:v", &bitrate],
+        };
+        // NV12 is the layout every hardware encoder takes (Quick Sync takes no other).
+        let pixels = if video == "libx264" {
+            "yuv420p"
+        } else {
+            "nv12"
         };
         let mut cmd = Command::new(&ff.path);
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
@@ -69,9 +80,12 @@ impl VideoEncoder {
             .arg(ffmpeg_output(audio))
             .args(["-map", "0:v", "-map", "1:a", "-c:v", video])
             .args(&quality)
+            .args(hardware.map_or(&[][..], crate::ffmpeg::hardware_only))
+            .arg("-vf")
+            .arg(format!(
+                "scale=out_color_matrix=bt709:out_range=tv,format={pixels}"
+            ))
             .args([
-                "-vf",
-                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                 "-color_primaries",
                 "bt709",
                 "-color_trc",
@@ -204,6 +218,7 @@ mod tests {
             fps: 25,
             sample_rate: 48000,
             audio_bitrate: 128,
+            hardware: false,
         };
         let mut e =
             VideoEncoder::start(&out, &format, &wav, &ff, std::slice::from_ref(&wav)).unwrap();
@@ -218,6 +233,27 @@ mod tests {
         let len = std::fs::metadata(&out).unwrap().len();
         assert!(len > 1000, "{len} bytes");
         assert!(!dir.join("video.mp4.part").exists());
+
+        // On the hardware encoder too, if this machine has one.
+        if let Some(hw) = &ff.h264_hardware {
+            let out = dir.join("hardware.mp4");
+            let format = VideoFormat {
+                hardware: true,
+                ..format
+            };
+            let mut e =
+                VideoEncoder::start(&out, &format, &wav, &ff, std::slice::from_ref(&wav)).unwrap();
+            for i in 0..25u32 {
+                let frame: Vec<u8> = (0..320 * 180)
+                    .flat_map(|p| [(p % 320) as u8, (i * 10) as u8, 128, 255])
+                    .collect();
+                e.write_frame(&frame).unwrap();
+            }
+            e.finish().unwrap_or_else(|err| panic!("{hw}: {}", err.0));
+            assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+        } else {
+            eprintln!("No hardware H.264 encoder; skipped that part");
+        }
 
         // Cancelled (dropped): nothing is left behind.
         let out2 = dir.join("cancelled.mp4");

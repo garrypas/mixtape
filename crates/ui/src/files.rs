@@ -540,6 +540,25 @@ impl App {
                                 }
                             });
                         ui.end_row();
+                        // A choice only if there's both a hardware encoder and a better software one.
+                        if let Some(f) = ff.filter(|f| {
+                            f.h264_hardware.is_some() && f.h264_encoder != f.h264_hardware
+                        }) {
+                            ui.label("Encoder");
+                            ui.vertical(|ui| {
+                                ui.radio_value(&mut d.video.hardware, true, "Hardware")
+                                    .on_hover_text(format!(
+                                        "Encodes on this computer's video hardware ({}):                                          quiet and fast, with a little less picture quality                                          for the size.",
+                                        f.h264_hardware.as_deref().unwrap_or_default()
+                                    ));
+                                ui.radio_value(&mut d.video.hardware, false, "Software")
+                                    .on_hover_text(format!(
+                                        "Encodes on the CPU ({}): the best picture, but works                                          every core hard (expect the fans).",
+                                        f.h264_encoder.as_deref().unwrap_or_default()
+                                    ));
+                            });
+                            ui.end_row();
+                        }
                     }
 
                     ui.label("Range");
@@ -720,9 +739,12 @@ impl App {
                         };
                         ui.label(
                             RichText::new(format!(
-                                "MP3 encoder: {} · AAC encoder: {}",
+                                "MP3 encoder: {} · AAC encoder: {} · H.264 encoders: {}, \
+                                 hardware: {}",
                                 enc(&f.mp3_encoder),
-                                enc(&f.aac_encoder)
+                                enc(&f.aac_encoder),
+                                enc(&f.h264_encoder),
+                                enc(&f.h264_hardware)
                             ))
                             .weak()
                             .small(),

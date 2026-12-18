@@ -361,11 +361,11 @@ impl Project {
             [&mut t.fader, &mut t.filter, e0, e1, e2, e3]
         }
         let [a, b] = &mut self.tracks;
-        for lane in track_lanes(a)
-            .into_iter()
-            .chain(track_lanes(b))
-            .chain([&mut self.crossfader, &mut self.master_volume, &mut self.color_fx])
-        {
+        for lane in track_lanes(a).into_iter().chain(track_lanes(b)).chain([
+            &mut self.crossfader,
+            &mut self.master_volume,
+            &mut self.color_fx,
+        ]) {
             lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
         }
     }
@@ -373,7 +373,10 @@ impl Project {
     /// Check a project read from a file (which may have been edited by hand, or crafted)
     /// before it's used: values the editor would never produce are refused, so they can't
     /// make playback misbehave. JSON can't hold NaN or infinity, so only ranges are checked.
-    pub fn validate<'a>(&self, sources: impl IntoIterator<Item = &'a Source>) -> Result<(), String> {
+    pub fn validate<'a>(
+        &self,
+        sources: impl IntoIterator<Item = &'a Source>,
+    ) -> Result<(), String> {
         /// Longest file or timeline position accepted (a week, in seconds).
         const MAX_SECS: f64 = 7.0 * 24.0 * 3600.0;
         const MAX_BPM: f64 = 1000.0;

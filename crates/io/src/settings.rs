@@ -31,6 +31,8 @@ pub struct VideoPrefs {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Use the hardware H.264 encoder, if there is one (quieter); else libx264 (best quality).
+    pub hardware: bool,
 }
 
 impl Default for VideoPrefs {
@@ -39,6 +41,7 @@ impl Default for VideoPrefs {
             width: 1920,
             height: 1080,
             fps: 30,
+            hardware: true,
         }
     }
 }
@@ -102,7 +105,10 @@ mod tests {
         assert_eq!(s.recent.len(), MAX_RECENT);
         s.add_recent(PathBuf::from("/p/5.djmix"));
         assert_eq!(s.recent[0], PathBuf::from("/p/5.djmix"));
-        assert_eq!(s.recent.iter().filter(|p| p.ends_with("5.djmix")).count(), 1);
+        assert_eq!(
+            s.recent.iter().filter(|p| p.ends_with("5.djmix")).count(),
+            1
+        );
         s.remove_recent(std::path::Path::new("/p/5.djmix"));
         assert!(!s.recent.iter().any(|p| p.ends_with("5.djmix")));
     }

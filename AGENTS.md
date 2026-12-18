@@ -54,7 +54,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `decode.rs`: Symphonia probing and import analysis (loudness, BPM, waveform).
   - `stream.rs`: `StreamDecoder`, sequential decoding with sample-accurate seeking for playback/export.
   - `bpm.rs`: tempo detection and beat grid. `waveform.rs`: multi-resolution min/max/RMS summary.
-  - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A; `ExportFormat::Mp4` (a video, exported via `video.rs`). `ffmpeg.rs`: finding FFmpeg and its encoders (MP3, AAC, H.264).
+  - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A; `ExportFormat::Mp4` (a video, exported via `video.rs`). `ffmpeg.rs`: finding FFmpeg and its encoders (MP3, AAC, H.264, and a hardware H.264 encoder tested with a short encode).
   - `video.rs`: `VideoEncoder`, raw RGBA frames + the mix's WAV → H.264/AAC MP4 via FFmpeg. `tags.rs`: `read_tags` (title, artist, album, cover art; JPEG/PNG decoded with limits).
   - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path, last export and video settings, recent projects).
   - `examples/analyse.rs`: command-line analysis.
@@ -263,6 +263,7 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
 - Offer the full range of sample rates, bit depths and MP3/M4A bitrates supported on the host.
 - By default the whole timeline is exported. The user can choose a time range to export instead.
 - **MP4 music video** (needs FFmpeg with an H.264 encoder, preferably libx264, and AAC): the mix's audio with visual effects like Windows Media Player's (see the `visual-effects` skill). Picture size 720p, 1080p (default) or 4K; 24, 25, 30 (default) or 60 fps; AAC sample rate and bitrate as for M4A.
+  - **Encoder:** Hardware (default; VideoToolbox on macOS, NVENC/Quick Sync/AMF/Media Foundation on Windows, whichever works) is quiet and fast; Software (libx264) gives the best picture but works every CPU core. Offered only when both exist; remembered in the app settings.
   - A bank of effects (17), and each song gets a different one, plus a random tint, variation, mirroring, zoom and starting point, so no two songs (or exports) look alike. Effects are dealt so all are used before any repeats, never the same twice in a row.
   - The movement fits each song's tempo: pulses on its beat grid (BPM and downbeat, nudged to the beats heard), faster drift for faster songs, livelier in energetic passages. Flash limits: at most about three pulses or cuts a second.
   - Where songs overlap, the effects mix over the overlap, cutting between them on the incoming song's beats; otherwise a quick fade.

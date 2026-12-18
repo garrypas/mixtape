@@ -140,6 +140,7 @@ impl App {
                         fps,
                         sample_rate: rate,
                         audio_bitrate: settings.bitrate,
+                        hardware: video.hardware,
                     };
                     let progress = |frames: u64| {
                         job_done.store(audio_frames + frames * per_frame, Ordering::Relaxed)
