@@ -85,7 +85,6 @@ fn main() {
             SongInfo {
                 title: effect.name.into(),
                 artist: Some("The Test Signals".into()),
-                album: Some("Made-up Music (1987)".into()),
                 artwork: Some(artwork()),
             },
             SongInfo {

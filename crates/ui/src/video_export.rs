@@ -41,7 +41,6 @@ fn song_info(source: &Source) -> SongInfo {
     SongInfo {
         title: title.unwrap_or_default(),
         artist,
-        album: tags.album,
         artwork: tags.artwork.map(|p| Artwork {
             width: p.width,
             height: p.height,

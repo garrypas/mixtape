@@ -267,7 +267,7 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
   - A bank of effects (17), and each song gets a different one, plus a random tint, variation, mirroring, zoom and starting point, so no two songs (or exports) look alike. Effects are dealt so all are used before any repeats, never the same twice in a row.
   - The movement fits each song's tempo: pulses on its beat grid (BPM and downbeat, nudged to the beats heard), faster drift for faster songs, livelier in energetic passages. Flash limits: at most about three pulses or cuts a second.
   - Where songs overlap, the effects mix over the overlap, cutting between them on the incoming song's beats; otherwise a quick fade.
-  - As each new song comes in, its title is shown at the bottom left like an old music video's caption: artist, "title", album, with the file's cover art if it has any (tags, else the file name). Shown for 8 s.
+  - As each new song comes in, its title is shown at the bottom left like an old music video's caption: artist and "title", with the file's cover art if it has any (tags, else the file name). Shown for 8 s.
   - With fades on, the picture fades in and out over the same 15 s as the audio.
 - **Fades:** an export option (off by default) fades the master output up over the first 15 seconds of the exported range and down over the last 15 (each at most half the range). It's applied to the final output, tape hiss included, so the file starts and ends in silence. It only affects export, not playback. The choice is saved in the project file (not an undo step), so the next export starts with it.
 

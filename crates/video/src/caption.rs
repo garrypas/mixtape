@@ -1,5 +1,5 @@
 //! The caption shown as each song comes in, like the lower-left titles in an old music video:
-//! the artwork (if the file has any), then the artist, "Title" and album, in white with a
+//! the artwork (if the file has any), then the artist and "Title", in white with a
 //! shadow, over a soft darkening of the bottom of the picture. Drawn once per song on the CPU,
 //! then laid over the effects (and faded) on the GPU.
 
@@ -10,7 +10,6 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 pub struct SongInfo {
     pub title: String,
     pub artist: Option<String>,
-    pub album: Option<String>,
     pub artwork: Option<Artwork>,
 }
 
@@ -55,9 +54,6 @@ pub fn draw(info: &SongInfo, width: u32, height: u32) -> Vec<u8> {
 
     // Lines from the bottom up: (text, size, opacity, bold).
     let mut lines: Vec<(String, f32, f32, bool)> = vec![];
-    if let Some(album) = info.album.as_deref().filter(|a| !a.trim().is_empty()) {
-        lines.push((album.trim().to_string(), 30.0 * s, 0.8, false));
-    }
     lines.push((
         format!("\u{201C}{}\u{201D}", info.title.trim()),
         44.0 * s,
@@ -353,7 +349,6 @@ mod tests {
         let info = SongInfo {
             title: "A very long song title that goes on and on and on, far past the edge of the picture".into(),
             artist: Some("Artist".into()),
-            album: Some("Album".into()),
             artwork: Some(Artwork {
                 width: 2,
                 height: 2,
