@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-17. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-18. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -24,6 +24,9 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog (audio and video), settings, missing-file controls. |
 
 ## Added in this round
+
+**Open Recent (2026-12-18)**
+- File menu → **Open Recent**: the last 10 projects opened or saved (newest first, full path on hover), plus **Clear Menu**. Stored in the app settings. A project that fails to open is dropped from the list. Asks to save unsaved changes first, like Open.
 
 **MP4 music video export (2026-12-17)**
 - Export dialog: **MP4 video** format (needs FFmpeg with H.264, preferably libx264, and AAC), with Picture (720p, 1080p, 4K) and Frame rate (24, 25, 30, 60) choices, remembered in the app settings. AAC sample rate and bitrate as for M4A.

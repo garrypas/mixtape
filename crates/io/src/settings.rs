@@ -18,7 +18,12 @@ pub struct Settings {
     pub video: VideoPrefs,
     /// EQ tuning for both EQ modes (application-wide, not saved in projects).
     pub eq: EqSettings,
+    /// Projects opened or saved most recently, newest first (File → Open Recent).
+    pub recent: Vec<PathBuf>,
 }
+
+/// How many projects File → Open Recent remembers.
+pub const MAX_RECENT: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,9 +60,22 @@ impl Settings {
             .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
             .map(|mut s| {
                 s.eq = s.eq.normalised();
+                s.recent.truncate(MAX_RECENT);
                 s
             })
             .unwrap_or_default()
+    }
+
+    /// Put `path` at the top of the recent projects.
+    pub fn add_recent(&mut self, path: PathBuf) {
+        self.recent.retain(|p| p != &path);
+        self.recent.insert(0, path);
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Forget `path` (e.g. it can no longer be opened).
+    pub fn remove_recent(&mut self, path: &std::path::Path) {
+        self.recent.retain(|p| p != path);
     }
 
     pub fn save(&self) {
@@ -68,5 +86,24 @@ impl Settings {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(p, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_projects_newest_first_without_duplicates() {
+        let mut s = Settings::default();
+        for i in 0..(MAX_RECENT + 3) {
+            s.add_recent(PathBuf::from(format!("/p/{i}.djmix")));
+        }
+        assert_eq!(s.recent.len(), MAX_RECENT);
+        s.add_recent(PathBuf::from("/p/5.djmix"));
+        assert_eq!(s.recent[0], PathBuf::from("/p/5.djmix"));
+        assert_eq!(s.recent.iter().filter(|p| p.ends_with("5.djmix")).count(), 1);
+        s.remove_recent(std::path::Path::new("/p/5.djmix"));
+        assert!(!s.recent.iter().any(|p| p.ends_with("5.djmix")));
     }
 }

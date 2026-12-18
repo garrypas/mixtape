@@ -21,6 +21,8 @@ use crate::timeline::fmt_time;
 pub enum Pending {
     New,
     Open,
+    /// Open this project (File → Open Recent).
+    OpenRecent(PathBuf),
     Quit,
 }
 
@@ -85,6 +87,7 @@ impl App {
         match action {
             Pending::New => self.reset(Editor::new(), None),
             Pending::Open => self.open_dialog(ctx),
+            Pending::OpenRecent(path) => self.open_project(ctx, path),
             Pending::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -127,9 +130,12 @@ impl App {
             Ok(x) => x,
             Err(e) => {
                 self.alert = Some(format!("Couldn't open “{}”: {e}", path.display()));
+                self.settings.remove_recent(&path);
+                self.settings.save();
                 return;
             }
         };
+        self.remember_recent(path.clone());
         self.reset(Editor::from_parts(project, sources), Some(path));
         let ids: Vec<SourceId> = self.editor.sources().keys().copied().collect();
         for id in ids {
@@ -149,6 +155,12 @@ impl App {
                 if self.missing.len() == 1 { "" } else { "s" }
             ));
         }
+    }
+
+    fn remember_recent(&mut self, path: PathBuf) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        self.settings.add_recent(path);
+        self.settings.save();
     }
 
     /// Save to the current file, or ask where. Returns true if saved.
@@ -175,6 +187,7 @@ impl App {
         // Only sources that clips use (or could get back with undo) need saving; keep them all.
         match dj_io::save_project(&path, self.editor.project(), self.editor.sources().values()) {
             Ok(()) => {
+                self.remember_recent(path.clone());
                 self.project_path = Some(path);
                 self.saved_revision = self.editor.revision();
                 true

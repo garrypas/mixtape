@@ -540,6 +540,32 @@ impl App {
                 if ui.button("Open…").clicked() {
                     self.request(&ctx, Pending::Open);
                 }
+                ui.add_enabled_ui(!self.settings.recent.is_empty(), |ui| {
+                    ui.menu_button("Open Recent", |ui| {
+                        let mut open = None;
+                        for path in &self.settings.recent {
+                            let name = path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            if ui
+                                .button(name)
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                open = Some(path.clone());
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Clear Menu").clicked() {
+                            self.settings.recent.clear();
+                            self.settings.save();
+                        }
+                        if let Some(path) = open {
+                            self.request(&ctx, Pending::OpenRecent(path));
+                        }
+                    });
+                });
                 if ui.button("Save").clicked() {
                     self.save(false);
                 }

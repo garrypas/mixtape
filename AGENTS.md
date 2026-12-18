@@ -56,7 +56,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `bpm.rs`: tempo detection and beat grid. `waveform.rs`: multi-resolution min/max/RMS summary.
   - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A; `ExportFormat::Mp4` (a video, exported via `video.rs`). `ffmpeg.rs`: finding FFmpeg and its encoders (MP3, AAC, H.264).
   - `video.rs`: `VideoEncoder`, raw RGBA frames + the mix's WAV → H.264/AAC MP4 via FFmpeg. `tags.rs`: `read_tags` (title, artist, album, cover art; JPEG/PNG decoded with limits).
-  - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path, last export and video settings).
+  - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path, last export and video settings, recent projects).
   - `examples/analyse.rs`: command-line analysis.
 - `crates/video/src/`
   - `lib.rs`: `Visualiser` (audio in, a frame at a time; RGBA frames out), `VideoPlan`, `VideoSettings`, `RESOLUTIONS`, `FRAME_RATES`.
@@ -276,6 +276,7 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
 - The project references source files by path. Source files are not copied into the project.
 - The project stores everything else: clip positions, trims and splits, detected and overridden BPMs, tempo settings, EQ mode, crossfader curve, mixer settings and automation.
 - Load a saved project.
+- **Open Recent** (File menu): the 10 most recently opened or saved projects, newest first, with **Clear Menu**. Kept in the app settings, not the project. A project that can't be opened is removed from the list.
 
 ### Missing source files
 
