@@ -546,12 +546,12 @@ impl App {
                         }) {
                             ui.label("Encoder");
                             ui.vertical(|ui| {
-                                ui.radio_value(&mut d.video.hardware, true, "Hardware")
+                                ui.radio_value(&mut d.video.hardware, true, "Hardware (much more efficient)")
                                     .on_hover_text(format!(
                                         "Encodes on this computer's video hardware ({}):                                          quiet and fast, with a little less picture quality                                          for the size.",
                                         f.h264_hardware.as_deref().unwrap_or_default()
                                     ));
-                                ui.radio_value(&mut d.video.hardware, false, "Software")
+                                ui.radio_value(&mut d.video.hardware, false, "Software (slightly higher quality)")
                                     .on_hover_text(format!(
                                         "Encodes on the CPU ({}): the best picture, but works                                          every core hard (expect the fans).",
                                         f.h264_encoder.as_deref().unwrap_or_default()
