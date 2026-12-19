@@ -379,7 +379,8 @@ impl App {
 
     /// The saved video settings, if they're ones the dialog offers (else the defaults).
     fn video_prefs(&self) -> VideoPrefs {
-        let v = self.settings.video;
+        let mut v = self.settings.video.clone();
+        v.effects = effect_batch(&v).id().into();
         let size_ok = dj_video::RESOLUTIONS
             .iter()
             .any(|r| (r.0, r.1) == (v.width, v.height));
@@ -559,6 +560,18 @@ impl App {
                             });
                             ui.end_row();
                         }
+                        ui.label("Effects");
+                        let batch = effect_batch(&d.video);
+                        egui::ComboBox::from_id_salt("exp_effects")
+                            .selected_text(batch.label())
+                            .show_ui(ui, |ui| {
+                                for b in dj_video::effects::Batch::ALL {
+                                    if ui.selectable_label(b == batch, b.label()).clicked() {
+                                        d.video.effects = b.id().into();
+                                    }
+                                }
+                            });
+                        ui.end_row();
                     }
 
                     ui.label("Range");
@@ -644,7 +657,7 @@ impl App {
                 }
             }
         };
-        let video = d.video;
+        let video = d.video.clone();
         let ext = settings.format.extension();
         let Some(mut path) = rfd::FileDialog::new()
             .set_title("Export mix")
@@ -663,7 +676,7 @@ impl App {
         self.export_dialog = None;
         self.settings.export = settings;
         if settings.format.is_video() {
-            self.settings.video = video;
+            self.settings.video = video.clone();
         }
         self.settings.save();
         if settings.format.is_video() {
@@ -906,6 +919,11 @@ fn eq_mode_settings(ui: &mut egui::Ui, mode: EqMode, open: bool, eq: &mut EqSett
 }
 
 pub const CANCELLED: &str = "Export cancelled.";
+
+/// The batch of visual effects a video export uses (Rave if the setting is unknown).
+pub fn effect_batch(video: &VideoPrefs) -> dj_video::effects::Batch {
+    dj_video::effects::Batch::from_id(&video.effects).unwrap_or(dj_video::effects::Batch::Rave)
+}
 
 /// What a video export is doing, by stage.
 pub const STAGES: [&str; 2] = ["Rendering the audio…", "Drawing the video…"];

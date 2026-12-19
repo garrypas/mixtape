@@ -25,7 +25,7 @@ pub struct Settings {
 /// How many projects File → Open Recent remembers.
 pub const MAX_RECENT: usize = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoPrefs {
     pub width: u32,
@@ -33,6 +33,8 @@ pub struct VideoPrefs {
     pub fps: u32,
     /// Use the hardware H.264 encoder, if there is one (quieter); else libx264 (best quality).
     pub hardware: bool,
+    /// Which batch of visual effects to use ("rave", "club", "nature" or "rock").
+    pub effects: String,
 }
 
 impl Default for VideoPrefs {
@@ -42,6 +44,7 @@ impl Default for VideoPrefs {
             height: 1080,
             fps: 30,
             hardware: true,
+            effects: "rave".into(),
         }
     }
 }

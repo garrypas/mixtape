@@ -60,7 +60,8 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `examples/analyse.rs`: command-line analysis.
 - `crates/video/src/`
   - `lib.rs`: `Visualiser` (audio in, a frame at a time; RGBA frames out), `VideoPlan`, `VideoSettings`, `RESOLUTIONS`, `FRAME_RATES`.
-  - `effects.rs`: the GLSL effects (`EFFECTS`) and the shared prelude. `gpu.rs`: wgpu off-screen drawing, trails, mixing two effects, caption overlay, fade, readback.
+  - `effects/mod.rs`: `Effect`, `Batch` (Rave, Club, Nature or Rock), the shared GLSL prelude, `SCENES` (shapes, colours, noise, spotlights and a crowd member for the scene batches), `source`, and `EFFECTS` (every effect: Rave, Club, Nature, then Rock). `effects/rave.rs`: the Rave Effects' shaders. `effects/club.rs`: the Club Effects' shaders and their own prelude (the dancer). `effects/nature.rs`: the Nature Effects' shaders and their own prelude (fractal noise, stars, skies, the trippy sway). `effects/rock.rs`: the Rock Concert Effects' shaders and their own prelude (smoke, stage colours, the player, arms, a guitar).
+  - `gpu.rs`: wgpu off-screen drawing, trails, mixing two effects, caption overlay, fade, readback.
   - `levels.rs`: spectrum analyser and `MusicFollower` (bass/mid/treble/energy/beat; beats from the song's grid or the sound). `motion.rs`: `MotionFollower` (phase, kick, swing, ripple).
   - `plan.rs`: songs from the project, who's in charge when (`reigns`), per-song looks, mixing between effects, caption timing. `caption.rs`: the song caption (text and cover art), drawn on the CPU.
   - `examples/stills.rs`: pictures of every effect, for looking at.
@@ -75,7 +76,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `main.rs`: `App`, toolbar, menus, transport, Mixer and Clip tabs.
   - `timeline.rs`: ruler, tracks, clip drawing and dragging, selection, zoom, automation lanes.
   - `widgets.rs`: knob, crossfader, level meter drawing and value formatting.
-  - `files.rs`: open/save, missing sources and replacement, export dialog/job, settings window.
+  - `files.rs`: open/save, missing sources and replacement, export dialog/job (including the video effects drop-down, `effect_batch`), settings window.
   - `video_export.rs`: the MP4 export job (mix → temporary WAV → `Visualiser` frames → `VideoEncoder`), caption text from tags or the file name.
   - `plugins.rs`: master plugin slots in the mixer, plugin picker, background scan, keeping the host in step with the project.
   - `audio.rs`: `FileOpener` (engine ↔ io bridge), `ChainFx` (engine ↔ plugins bridge). `os_pointer.rs`: OS pointer position for file drops.
@@ -264,7 +265,8 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
 - By default the whole timeline is exported. The user can choose a time range to export instead.
 - **MP4 music video** (needs FFmpeg with an H.264 encoder, preferably libx264, and AAC): the mix's audio with visual effects like Windows Media Player's (see the `visual-effects` skill). Picture size 720p, 1080p (default) or 4K; 24, 25, 30 (default) or 60 fps; AAC sample rate and bitrate as for M4A.
   - **Encoder:** Hardware (default; VideoToolbox on macOS, NVENC/Quick Sync/AMF/Media Foundation on Windows, whichever works) is quiet and fast; Software (libx264) gives the best picture but works every CPU core. Offered only when both exist; remembered in the app settings.
-  - A bank of effects (17), and each song gets a different one, plus a random tint, variation, mirroring, zoom and starting point, so no two songs (or exports) look alike. Effects are dealt so all are used before any repeats, never the same twice in a row.
+  - Four batches of effects: **Rave Effects** (17 abstract patterns) and **Club Effects** (15 scenes from clubs and bars of the last 30 years: a dancer's silhouette, a cocktail bar, a lit dancefloor, a crowd with hands up, a mirror ball, glow sticks, the acid smiley, decks, a sound system, a main stage, a Balearic sunset terrace, a laser sky, bottle service sparklers, a silent disco, phones and lighters held up; lamp colours that change and pulse with the music) and **Nature Effects** (12 trippy landscapes for house and dance: a flower field, ocean, nebula, desert, forest, mountains and lake, jellyfish, a mushroom glade, a galaxy, a planetrise, a sunflower, butterflies) and **Rock Concert Effects** (10 scenes: a guitar solo, the drummer, an amp wall, the singer at the mic, guitar strings shaking with the sound, horns up, a stadium, pyro, a light rig, a crowd surfer). The export dialog has an **Effects** drop-down to choose one batch (Rave by default; remembered in the app settings); individual effects can't be picked.
+  - Each song gets a different effect from the chosen batch, plus a random tint, variation, mirroring, zoom and starting point, so no two songs (or exports) look alike. Effects are dealt so all are used before any repeats, never the same twice in a row.
   - The movement fits each song's tempo: pulses on its beat grid (BPM and downbeat, nudged to the beats heard), faster drift for faster songs, livelier in energetic passages. Flash limits: at most about three pulses or cuts a second.
   - Where songs overlap, the effects mix over the overlap, cutting between them on the incoming song's beats; otherwise a quick fade.
   - As each new song comes in, its title is shown at the bottom left like an old music video's caption: artist and "title", with the file's cover art if it has any (tags, else the file name). Shown for 8 s.

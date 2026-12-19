@@ -1,96 +1,14 @@
-//! The visual effects, as GLSL fragment shaders (compiled by wgpu through naga). Ported from
-//! the Playlists app's WebGL effects, plus some new ones; see the `visual-effects` skill.
-//!
-//! Each defines `vec3 effect(vec2 p)`: the colour at `p`, where the shorter side of the picture
-//! runs from -1 to 1 and y points up. They share these inputs:
-//!   phase, kick, swing   how the picture moves with the music, see `Motion`
-//!   camera(p) `p` pushed, swayed and rippled by the beat; use it for what's drawn, not for `before`
-//!   bass, mid, treble, energy, beat   see `Levels`
-//!   before(p) the last frame at `p`, for trails; `keep(x)` is how much of it to keep, given the
-//!             share kept per 60th of a second
-//!   wave(x)   the sound wave itself, -1 to 1, for x from 0 to 1
-//!   variant   0-1, chosen per song: effects use it for counts (mirrors, petals, arms)
-//! Per song, the picture is also tinted (`hue`), mirrored and zoomed, so no two songs look alike.
-//! `kick` is for movement only: light things with `beat`, which is held back while a mix cuts
-//! between effects. Full-screen brightness changes must stay gentle (`glow`).
+//! The Rave Effects: abstract patterns that move with the music, like Windows Media Player's
+//! visualisations. Most are ported from the Playlists app. See the `visual-effects` skill.
 
-pub struct Effect {
-    /// Stable name, for tests and the stills example.
-    pub id: &'static str,
-    pub name: &'static str,
-    pub shader: &'static str,
-}
-
-/// The inputs, in the order of the uniform block (std140: a vec2, then floats, padded to 80 bytes).
-pub const PRELUDE: &str = r#"#version 450
-layout(set = 0, binding = 0) uniform Inputs {
-  vec2 size;
-  float phase;
-  float kick;
-  float swing;
-  float ripple;
-  float rippleStrength;
-  float seconds;
-  float bass;
-  float mid;
-  float treble;
-  float energy;
-  float beat;
-  float tint;
-  float variant;
-  float flip;
-  float zoom;
-};
-layout(set = 0, binding = 1) uniform texture2D lastFrame;
-layout(set = 0, binding = 2) uniform texture2D soundWave;
-layout(set = 0, binding = 3) uniform sampler smoothly;
-layout(location = 0) out vec4 outColor;
-const float TAU = 6.2831853;
-
-mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-vec3 hue(float t, vec3 shift) { return 0.5 + 0.5 * cos(TAU * (t + tint + shift)); }
-float wave(float x) { return texture(sampler2D(soundWave, smoothly), vec2(x, 0.5)).r * 2.0 - 1.0; }
-vec3 before(vec2 p) {
-  vec2 s = vec2(p.x * flip, p.y) * zoom * min(size.x, size.y) / size;
-  vec2 uv = (s + 1.0) * 0.5;
-  return texture(sampler2D(lastFrame, smoothly), vec2(uv.x, 1.0 - uv.y)).rgb;
-}
-float keep(float share) { return pow(share, seconds * 60.0); }
-float glow() { return 0.5 + 0.4 * energy + 0.22 * beat; }
-vec2 camera(vec2 p) {
-  p = turn(swing * 0.2) * p * (1.0 - 0.17 * kick) + 0.07 * energy * vec2(sin(phase * 0.8), cos(phase * 0.63));
-  float r = length(p) + 0.001;
-  float d = r - ripple;
-  return p - p / r * 0.13 * rippleStrength * exp(-d * d * 30.0);
-}
-vec2 mirrors(vec2 p, float count) {
-  float wedge = TAU / count;
-  float a = mod(atan(p.y, p.x), wedge);
-  a = abs(a - wedge * 0.5);
-  return length(p) * vec2(cos(a), sin(a));
-}
-"#;
-
-pub const MAIN: &str = r#"
-void main() {
-  vec2 at = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
-  vec2 p = (at * 2.0 - size) / min(size.x, size.y);
-  p = vec2(p.x * flip, p.y) / zoom;
-  outColor = vec4(clamp(effect(p), 0.0, 1.0), 1.0);
-}
-"#;
-
-/// The full fragment shader for an effect.
-pub fn source(effect: &Effect) -> String {
-    format!("{PRELUDE}{}{MAIN}", effect.shader)
-}
+use super::{Batch, Effect};
 
 pub const EFFECTS: &[Effect] = &[
     Effect {
         // Chips of coloured glass tumbling between mirrors.
         id: "kaleidoscope",
         name: "Kaleidoscope",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p);
@@ -126,6 +44,7 @@ vec3 effect(vec2 p) {
         // The sound wave bent into a mirrored flower, its trails blooming outwards.
         id: "bloom",
         name: "Bloom",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   vec2 q = camera(p);
@@ -145,6 +64,7 @@ vec3 effect(vec2 p) {
         // Flying down a twisting, tiled pipe.
         id: "tunnel",
         name: "Tunnel",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p) + (0.16 + 0.16 * energy) * vec2(sin(phase * 0.37), cos(phase * 0.29));
@@ -169,6 +89,7 @@ vec3 effect(vec2 p) {
         // Sparks streaming past, stretched into streaks when the music lifts.
         id: "starburst",
         name: "Starburst",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   vec3 c = vec3(0.0);
@@ -196,6 +117,7 @@ vec3 effect(vec2 p) {
         // Oil on water: slow folds of colour that the bass pushes around.
         id: "oil",
         name: "Oil slick",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p);
@@ -217,6 +139,7 @@ vec3 effect(vec2 p) {
         // A neon road at night, towards a setting sun behind hills shaped by the sound.
         id: "night-drive",
         name: "Night drive",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = turn(swing * 0.06) * p * (1.0 - 0.06 * kick);
@@ -251,6 +174,7 @@ vec3 effect(vec2 p) {
         // Blobs of glowing wax that swell with the beat, meet and part.
         id: "lava-lamp",
         name: "Lava lamp",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p);
@@ -279,6 +203,7 @@ vec3 effect(vec2 p) {
         // Shells bursting over each other, their sparks falling and fading.
         id: "fireworks",
         name: "Fireworks",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   // Not through the camera: its sway would curl the sparks' trails.
@@ -313,6 +238,7 @@ vec3 effect(vec2 p) {
         // Endless folded lace, turning itself inside out.
         id: "fractal",
         name: "Fractal",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p);
@@ -338,6 +264,7 @@ vec3 effect(vec2 p) {
         // A plasma globe: arcs of lightning that jump about with the sound.
         id: "electric",
         name: "Electric",
+        batch: Batch::Rave,
         shader: r#"
 float rough(float x) {
   float i = floor(x);
@@ -370,6 +297,7 @@ vec3 effect(vec2 p) {
         // Coloured pens drawing looping curves, as fast as the music goes.
         id: "spirograph",
         name: "Spirograph",
+        batch: Batch::Rave,
         shader: r#"
 vec2 pen(float t, float n) {
   float wheel = 0.4 + 0.1 * sin(phase * 0.04 + n);
@@ -403,6 +331,7 @@ vec3 effect(vec2 p) {
         // Drops on a pond: rings spreading from drifting points, crossing and catching the light.
         id: "ripples",
         name: "Ripples",
+        batch: Batch::Rave,
         shader: r#"
 float pond(vec2 p) {
   float h = 0.0;
@@ -434,6 +363,7 @@ vec3 effect(vec2 p) {
         // Old-school plasma: soft bands of colour flowing into each other.
         id: "plasma",
         name: "Plasma",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   vec2 q = camera(p) * (2.0 + 1.0 * variant);
@@ -452,6 +382,7 @@ vec3 effect(vec2 p) {
         // Curtains of the northern lights over a dark ridge, rippling with the sound.
         id: "aurora",
         name: "Aurora",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = turn(swing * 0.05) * p * (1.0 - 0.05 * kick);
@@ -479,6 +410,7 @@ vec3 effect(vec2 p) {
         // A whirlpool of light: spiral arms winding into the centre, their trails swirling after.
         id: "vortex",
         name: "Vortex",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   vec2 q = camera(p);
@@ -499,6 +431,7 @@ vec3 effect(vec2 p) {
         // An oscilloscope: the sound wave traced in glowing lines, its echoes drifting apart.
         id: "scope",
         name: "Scope",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   vec3 c = vec3(0.0);
@@ -520,6 +453,7 @@ vec3 effect(vec2 p) {
         // Hexagonal cells drifting past, some lit by the beat.
         id: "honeycomb",
         name: "Honeycomb",
+        batch: Batch::Rave,
         shader: r#"
 vec3 effect(vec2 p) {
   p = camera(p);
@@ -540,28 +474,3 @@ vec3 effect(vec2 p) {
 }"#,
     },
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every effect compiles and validates (without a graphics card, so this runs in CI).
-    #[test]
-    fn every_effect_compiles() {
-        let mut ids = std::collections::HashSet::new();
-        for e in EFFECTS {
-            assert!(ids.insert(e.id), "duplicate id {}", e.id);
-            let mut front = naga::front::glsl::Frontend::default();
-            let opts = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);
-            let module = front
-                .parse(&opts, &source(e))
-                .unwrap_or_else(|err| panic!("{}: {}", e.id, err.emit_to_string(&source(e))));
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .unwrap_or_else(|err| panic!("{}: {err:?}", e.id));
-        }
-    }
-}

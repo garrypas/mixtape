@@ -96,6 +96,7 @@ fn main() {
             songs,
             infos,
             seed: index as u64,
+            effects: vec![],
             from: 0.0,
             to: 11.0,
             fade: None,

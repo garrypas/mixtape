@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 91 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 94 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, wgpu 30 (with naga's GLSL front end), ab_glyph 0.2, image 0.25 (JPEG/PNG), Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates
@@ -19,11 +19,30 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `core` | Project model, editing rules, undo/redo, serde derives, EQ band filter parameters, loading from saved state, undoable source replacement. |
 | `engine` | Renderer (resampling, time-stretching, EQ, volume, crossfader, master), real-time `Player`, sample-accurate meter. |
 | `io` | Decoding (whole-file analysis and seekable streaming), tags and cover art, BPM detection, waveforms, export (WAV, AIFF, FLAC native; MP3, M4A, MP4 video via FFmpeg), FFmpeg detection, project files, settings. |
-| `video` | MP4 music video pictures: 17 GLSL effects on the GPU (wgpu), music follower and motion, per-song effect and look, mixes between effects, song captions with cover art. |
+| `video` | MP4 music video pictures: 54 GLSL effects in four batches (Rave, Club, Nature, Rock Concert) on the GPU (wgpu), music follower and motion, per-song effect and look, mixes between effects, song captions with cover art. |
 | `plugins` | VST3 and Audio Unit hosting for the master channel: scanning (in a child process, cached), loading, processing, settings, editor windows, offline copies for export. |
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog (audio and video), settings, missing-file controls. |
 
 ## Added in this round
+
+**Rock Concert Effects (2026-12-18)**
+- A fourth batch, **Rock Concert Effects**, in the export's Effects drop-down: 10 scenes in warm stage colours. **Guitar solo** (headbanging in the spotlight, the fret hand running up the neck), **Drum kit** (sticks coming down on the beat, cymbals swaying, the bass drum head rippling), **Amp wall** (stacks with grille cloth, pumping speakers behind it, pilot lights), **Singer** (tilted mic stand, fist pumping, backlit through smoke), **Strings** (a guitar neck close up, the strings shaking with the sound wave), **Horns up** (a crowd throwing the horns), **Stadium** (the band on a far stage, screens, lit stands, a sea of heads), **Pyro** (the band behind spark fountains and flame columns), **Light rig** (moving lights switching formations), **Crowd surfer** (carried across on raised hands, a spotlight following).
+- `person` (a crowd member) moved from the club prelude to the shared `SCENES`.
+- Checked: all ten rendered and looked at (stills example, M3 Max); fixed half-drawn fret markers, an empty stage, dark grille cloth and small horns.
+
+**Nature Effects (2026-12-18)**
+- A third batch, **Nature Effects**, in the export's Effects drop-down: 12 landscapes made trippy for house and dance (colours that drift and pulse, space that sways, things that breathe on the beat). **Flower field** (rolling hills of spinning flowers, sunburst), **Ocean** (layered stylised waves, foam, moon path), **Nebula** (swirling gas, stars flying past), **Desert** (sliding dunes, banded retro sun, cacti, heat haze), **Forest** (wobbling trunks, light pouring through, fireflies), **Mountains** (ranges mirrored in a rippling lake), **Jellyfish** (glowing, pulsing on the beat, rising), **Mushroom glade** (glowing caps swelling with the bass), **Galaxy** (turning spiral, pulsing core), **Planetrise** (a giant banded planet's horizon, a ringed planet), **Sunflower** (turning, golden-spiral seeds), **Butterflies** (a swarm over a meadow).
+- The general shape and colour helpers moved from the club prelude to `effects/mod.rs` (`SCENES`), shared by Club and Nature.
+- Checked: all twelve rendered and looked at (stills example, M3 Max); fixed ocean artefacts and flashing, blocky dune shading, mountains showing the sun through them and a dark lake, and blobby butterflies.
+
+**Ten more Club Effects (2026-12-18)**
+- Club Effects now has 15 scenes. New: **Glow sticks** (a crowd waving them, with trails), **Acid smiley** (bouncing over a flyer of little ones), **Decks** (two turntables and a mixer from above: records spinning, meters, crossfader), **Sound system** (a wall of speakers, cones pumping with the bass), **Main stage** (LED screen, flame jets in lively passages, crowd), **Sunset terrace** (Balearic sunset over the sea, palms, festoon lights, people at the rail), **Laser sky** (a laser sheet through smoke over hands in the air), **Bottle service** (champagne with sparklers), **Silent disco** (red, green and blue headphones, each channel dancing its own way), **Lights up** (phones and lighters held up to a far-off stage).
+- Checked: all ten rendered and looked at (stills example, M3 Max); dim ones (glow sticks, bottle service, silent disco) brightened.
+
+**Club Effects and choosing effects (2026-12-18)**
+- The 17 existing video effects are now the **Rave Effects** batch. A second batch, **Club Effects**, draws club and bar scenes in two lamp colours that change with the music and pulse on the beat: **Dancer** (a woman dancing in the spotlights, in silhouette, reflected on the floor), **Cocktail bar** (backlit bottles that light up on the beat, a neon cocktail-glass sign, drinks on the counter, lights out of focus), **Dancefloor** (lit tiles that change in time, 3–4 dancers), **Hands up** (lasers and stage lights over a crowd with hands in the air, jumping on the beat), **Mirror ball** (turning facets, spots sweeping the room, two dancers).
+- MP4 export dialog: **Effects** drop-down, Rave Effects (default) or Club Effects (and later Nature Effects). Songs are dealt only that batch's effects. Remembered in the app settings. (A first version let single effects be picked; replaced by the drop-down.)
+- Checked: all five club scenes rendered and looked at (stills example, M3 Max). The new dialog row hasn't been looked at in the running app yet.
 
 **Open Recent (2026-12-18)**
 - File menu → **Open Recent**: the last 10 projects opened or saved (newest first, full path on hover), plus **Clear Menu**. Stored in the app settings. A project that fails to open is dropped from the list. Asks to save unsaved changes first, like Open.

@@ -119,15 +119,26 @@ impl Rng {
     }
 }
 
-/// A look for each song. Effects are dealt like cards: every effect is used once before any
-/// repeats, and a song never gets the same effect as the one before.
-pub fn looks(count: usize, seed: u64) -> Vec<Look> {
+/// A look for each song. Effects (indices into [`EFFECTS`]; empty means all) are dealt like
+/// cards: every one is used once before any repeats, and a song never gets the same effect as
+/// the one before (unless there's only one).
+pub fn looks(count: usize, seed: u64, effects: &[usize]) -> Vec<Look> {
+    let pool: Vec<usize> = effects
+        .iter()
+        .copied()
+        .filter(|&e| e < EFFECTS.len())
+        .collect();
+    let pool = if pool.is_empty() {
+        (0..EFFECTS.len()).collect()
+    } else {
+        pool
+    };
     let mut rng = Rng::new(seed);
     let mut deck: Vec<usize> = vec![];
     let mut out: Vec<Look> = vec![];
     for _ in 0..count {
         if deck.is_empty() {
-            deck = (0..EFFECTS.len()).collect();
+            deck = pool.clone();
         }
         let prev = out.last().map(|l| l.effect);
         let mut pick = rng.below(deck.len());
@@ -343,13 +354,41 @@ mod tests {
     #[test]
     fn looks_deal_every_effect_before_repeating() {
         let n = EFFECTS.len();
-        let l = looks(n * 2 + 3, 7);
+        let l = looks(n * 2 + 3, 7, &[]);
         let first: std::collections::HashSet<_> = l[..n].iter().map(|l| l.effect).collect();
         assert_eq!(first.len(), n);
         assert!(l.windows(2).all(|w| w[0].effect != w[1].effect));
         // Different seeds give different plans.
-        assert_ne!(looks(8, 1), looks(8, 2));
-        assert_eq!(looks(8, 3), looks(8, 3));
+        assert_ne!(looks(8, 1, &[]), looks(8, 2, &[]));
+        assert_eq!(looks(8, 3, &[]), looks(8, 3, &[]));
+    }
+
+    #[test]
+    fn looks_use_only_the_chosen_effects() {
+        let chosen = [2, 5, 9];
+        let l = looks(10, 4, &chosen);
+        assert!(l.iter().all(|l| chosen.contains(&l.effect)));
+        assert!(l.windows(2).all(|w| w[0].effect != w[1].effect));
+        // One effect: every song gets it.
+        assert!(looks(4, 4, &[3]).iter().all(|l| l.effect == 3));
+        // Nothing usable chosen: all of them.
+        assert_eq!(looks(5, 4, &[usize::MAX]), looks(5, 4, &[]));
+    }
+
+    #[test]
+    fn batches_split_the_effects() {
+        use crate::effects::Batch;
+        let mut all = vec![];
+        for b in Batch::ALL {
+            let e = b.effects();
+            assert!(e.len() >= 5);
+            assert!(e.iter().all(|&i| EFFECTS[i].batch == b));
+            assert_eq!(Batch::from_id(b.id()), Some(b));
+            all.extend(e);
+        }
+        all.sort();
+        assert_eq!(all, (0..EFFECTS.len()).collect::<Vec<_>>());
+        assert_eq!(Batch::from_id("nonsense"), None);
     }
 
     #[test]

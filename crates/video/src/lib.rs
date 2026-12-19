@@ -55,6 +55,8 @@ pub struct VideoPlan {
     pub infos: Vec<SongInfo>,
     /// Picks each song's effect and look; a different seed gives a different video.
     pub seed: u64,
+    /// The effects to use (indices into [`effects::EFFECTS`]); empty means all of them.
+    pub effects: Vec<usize>,
     /// The exported range (timeline seconds).
     pub from: f64,
     pub to: f64,
@@ -96,7 +98,7 @@ impl Visualiser {
         let captions = plan::caption_times(&plan.songs, &reigns, plan.from, plan.to, first);
         Ok(Visualiser {
             reigns,
-            looks: plan::looks(plan.songs.len(), plan.seed),
+            looks: plan::looks(plan.songs.len(), plan.seed, &plan.effects),
             nudge: vec![0.0; plan.songs.len()],
             captions,
             caption_shown: None,

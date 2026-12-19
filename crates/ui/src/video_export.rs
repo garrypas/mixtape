@@ -11,7 +11,7 @@ use dj_io::{BitDepth, ExportFormat, ExportSettings, StreamDecoder, VideoFormat, 
 use dj_video::{Artwork, SongInfo, VideoPlan, VideoSettings, Visualiser};
 
 use crate::App;
-use crate::files::{CANCELLED, ExportJob};
+use crate::files::{CANCELLED, ExportJob, effect_batch};
 
 /// Drawing a frame counts this many times as much as rendering its audio, for the progress bar.
 const VIDEO_WEIGHT: u64 = 9;
@@ -71,6 +71,7 @@ impl App {
         };
         let rate = settings.sample_rate;
         let fps = video.fps.max(1);
+        let effects = effect_batch(&video).effects();
         let audio_frames = ((to - from) * rate as f64).round() as u64;
         let video_frames = ((to - from) * fps as f64).round() as u64;
         let per_frame = (rate / fps) as u64 * VIDEO_WEIGHT;
@@ -129,6 +130,7 @@ impl App {
                         songs,
                         infos,
                         seed,
+                        effects,
                         from,
                         to,
                         fade: fades.then_some(EXPORT_FADE_SECS),
