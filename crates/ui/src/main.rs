@@ -814,18 +814,48 @@ impl App {
         let old = range.clamp(self.editor.project().lane(lane).value_at(self.cursor));
         let mut v = old;
         ui.add_space(4.0);
-        let resp = ui
-            .scope(|ui| {
+        // Centred under the knobs (the column is as wide as its widest item so far).
+        // egui lays a slider out left-aligned whatever the parent layout, so the rail
+        // is drawn without its value, padded by its width from the last frame, and
+        // the value box goes centred below it.
+        let width = ui.min_rect().width().max(widgets::KNOB_W);
+        let id = ui.scope_id().with(("fader_w", track));
+        let rail_w: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let slider = ui
+            .horizontal(|ui| {
+                ui.add_space(((width - rail_w) / 2.0).max(0.0));
                 ui.spacing_mut().slider_width = FADER_H;
                 ui.add(
                     egui::Slider::new(&mut v, range.min..=range.max)
                         .vertical()
-                        .fixed_decimals(1),
+                        .show_value(false),
                 )
             })
             .inner
             .on_hover_text("Volume");
-        self.lane_widget_edit(&resp, lane, (v != old).then_some(v));
+        let w = slider.rect.width();
+        if w != rail_w {
+            ui.data_mut(|d| d.insert_temp(id, w));
+            ui.ctx().request_repaint();
+        }
+        self.lane_widget_edit(&slider, lane, (v != old).then_some(v));
+        let before = v;
+        let value = ui
+            .allocate_ui_with_layout(
+                egui::vec2(width, ui.spacing().interact_size.y),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut v)
+                            .range(range.min..=range.max)
+                            .speed(0.05)
+                            .fixed_decimals(1),
+                    )
+                },
+            )
+            .inner
+            .on_hover_text("Volume");
+        self.lane_widget_edit(&value, lane, (v != before).then_some(v));
     }
 
     /// The range `lane` uses (EQ lanes take theirs from the EQ settings).
