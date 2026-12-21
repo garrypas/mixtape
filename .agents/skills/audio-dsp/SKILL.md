@@ -27,7 +27,10 @@ Playback and export use the same `engine::Renderer` (`crates/engine/src/render.r
 ## BPM detection (`io/src/bpm.rs`)
 
 - Range 60–200 BPM; estimates below 90 are doubled (taken as half-time).
-- Stage 1: autocorrelation of a kick-weighted (one-pole low-passed) onset-strength envelope, hop 128. Half/double errors possible, hence the user override.
+- Stage 1: autocorrelation of a kick-weighted (one-pole low-passed, 200 Hz) onset-strength envelope, hop 128. The onset comes from energy over a longer triangular window (2 × 8 hops, ~46 ms), minus a 1.5 s local mean. Candidates are scored by the autocorrelation at 1, 2 and 4 beats, weighted equally, times a gentle preference for ~120 BPM. Half/double errors possible, hence the user override.
+  - Why the long window (Dec 2026): a sustained sub-bass note's energy ripples at twice its pitch; summed per 2.9 ms hop it aliases into spikes all over the autocorrelation, which outscored the beat (e.g. 177 for a 133 BPM dub, 189 for a 142 BPM track: both 4/3 of the true tempo). Low-passing the onset afterwards doesn't help: the aliasing has already happened. The hop-accurate envelope is still used for refinement and the beat grid.
+  - Why the local mean: without it, breakdowns and drops make the autocorrelation flat and positive at every lag.
+  - Why equal 1/2/4-beat weights: syncopated (3/4-beat) patterns can match at 1 beat, but not at a 4-beat bar. Checked on 82 library tracks: near-whole-number BPMs rose from 51 to 61 (producers use whole BPMs, so this is a rough proxy for correct). Still wrong on some tracks, e.g. a hard trance track read as 93.3 (2/3 of 140).
 - Stage 2: Fourier comb (beat frequency plus harmonics) over the whole track, refining to ~0.005 BPM for beatmatching.
 - Beat grid: fold the track at the beat period to find where kicks land; bar starts are where kicks return after a gap.
 - CLI check: `cargo run -p dj-io --release --example analyse -- <files...>`.

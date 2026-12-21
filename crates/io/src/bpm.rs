@@ -1,6 +1,7 @@
 //! Tempo detection in two stages:
 //!
-//! 1. A coarse estimate from the autocorrelation of an onset-strength envelope (kick-weighted).
+//! 1. A coarse estimate from the autocorrelation of an onset-strength envelope (kick-weighted,
+//!    over a ~46 ms energy window so sub-bass ripple doesn't alias into it).
 //!    Half/double-tempo errors can happen here, which is why the user can override the BPM.
 //! 2. Refinement for beatmatching: a Fourier comb (beat frequency plus harmonics) over the
 //!    whole track pins the tempo down to around 0.005 BPM.
@@ -14,6 +15,10 @@ const MIN_BPM: f64 = 60.0;
 const MAX_BPM: f64 = 200.0;
 /// Estimates below this are taken to be half the real tempo.
 const HALF_TIME_BELOW: f64 = 90.0;
+/// Hops per box of the coarse estimate's energy window (applied twice: a triangle).
+const COARSE_SMOOTH: usize = 8;
+/// Window of the local mean removed from the onset envelope for the coarse estimate (seconds).
+const LOCAL_MEAN_SECS: f64 = 1.5;
 
 /// Accumulates mono energy per hop while decoding.
 pub(crate) struct BpmDetector {
@@ -60,11 +65,12 @@ impl BpmDetector {
         if e.len() < 64 {
             return None;
         }
-        // Onset strength: rectified rise in log energy, minus its local mean.
-        let mut onset = rise(e);
-        let full = onset.clone();
-        let mean = onset.iter().sum::<f32>() / onset.len() as f32;
-        onset.iter_mut().for_each(|x| *x -= mean);
+        // Onset strength: rectified rise in log energy. `full` (hop-accurate) is for the
+        // refinement and beat grid. The coarse estimate uses energy over a longer window
+        // (triangular, ~46 ms): a sustained sub-bass note's energy ripples at twice its pitch,
+        // which the short hop aliases into spikes that can outscore the beat.
+        let full = rise(e);
+        let mut onset = rise(&moving_sum(&moving_sum(e, COARSE_SMOOTH), COARSE_SMOOTH));
 
         // Analyse at most ~90 s from the middle of the track, to bound the cost.
         let hops_per_sec = self.sample_rate as f64 / HOP as f64;
@@ -73,6 +79,9 @@ impl BpmDetector {
             let start = (onset.len() - max_len) / 2;
             onset = onset[start..start + max_len].to_vec();
         }
+        // Remove the slow swell of sections (breakdowns, drops), which would otherwise
+        // flatten the autocorrelation.
+        let onset = minus_local_mean(&onset, (LOCAL_MEAN_SECS * hops_per_sec) as usize);
         let lag_of = |bpm: f64| 60.0 * hops_per_sec / bpm;
 
         // Autocorrelation at every integer lag we might need (up to 4 beats at MIN_BPM).
@@ -98,13 +107,14 @@ impl BpmDetector {
             at(l0) * (1.0 - f) + at(l0 + 1) * f
         };
 
-        // Score candidate tempos, rewarding beats that repeat at 2x and 4x the period,
-        // and gently preferring tempos near 120 BPM (typical for dance music).
+        // Score candidate tempos, rewarding beats that repeat at 2x and 4x the period (as much
+        // as at 1x: a 3/4-beat lag from syncopation can match 1x, but not a 4-beat bar), and
+        // gently preferring tempos near 120 BPM (typical for dance music).
         let mut best = (0.0, f64::MIN);
         let mut bpm = MIN_BPM;
         while bpm <= MAX_BPM {
             let lag = lag_of(bpm);
-            let score = acf(lag) + 0.5 * acf(2.0 * lag) + 0.25 * acf(4.0 * lag);
+            let score = acf(lag) + acf(2.0 * lag) + acf(4.0 * lag);
             let weight = (-0.5 * ((bpm / 120.0).log2() / 0.9).powi(2)).exp();
             let s = score * weight;
             if s > best.1 {
@@ -142,6 +152,35 @@ pub struct Tempo {
 fn rise(energies: &[f32]) -> Vec<f32> {
     let log: Vec<f32> = energies.iter().map(|&x| (1.0 + 1000.0 * x).ln()).collect();
     log.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect()
+}
+
+/// Sum of each value and the `n - 1` before it.
+fn moving_sum(x: &[f32], n: usize) -> Vec<f32> {
+    let mut acc = 0.0f64;
+    (0..x.len())
+        .map(|i| {
+            acc += x[i] as f64;
+            if i >= n {
+                acc -= x[i - n] as f64;
+            }
+            acc as f32
+        })
+        .collect()
+}
+
+/// `x` minus its centred moving average over `window` values.
+fn minus_local_mean(x: &[f32], window: usize) -> Vec<f32> {
+    let half = window.max(2) / 2;
+    let mut cum = vec![0.0f64; x.len() + 1];
+    for (i, v) in x.iter().enumerate() {
+        cum[i + 1] = cum[i] + *v as f64;
+    }
+    (0..x.len())
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(half), (i + half + 1).min(x.len()));
+            (x[i] as f64 - (cum[b] - cum[a]) / (b - a) as f64) as f32
+        })
+        .collect()
 }
 
 /// Correction (in hops) from the detected step to the kick's start. Calibrated on synthetic
