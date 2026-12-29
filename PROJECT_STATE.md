@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 100 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 101 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, wgpu 30 (with naga's GLSL front end), ab_glyph 0.2, image 0.25 (JPEG/PNG), Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates

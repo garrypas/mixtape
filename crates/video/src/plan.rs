@@ -551,6 +551,22 @@ mod tests {
     }
 
     #[test]
+    fn chapters_follow_the_export_range() {
+        // A song at 8:00 in the mix is at 6:00 when the first 2 minutes aren't exported, and
+        // songs after the end of the range aren't listed.
+        let songs = vec![
+            song(1, 0.0, 480.0, None),
+            song(2, 480.0, 900.0, None),
+            song(3, 900.0, 1200.0, None),
+        ];
+        let r = reigns(&songs);
+        assert_eq!(
+            chapter_times(&songs, &r, 120.0, 850.0),
+            vec![(0, 0.0), (1, 360.0)]
+        );
+    }
+
+    #[test]
     fn chapters_skip_short_ones_and_list_songs_once() {
         // B plays for 5 s inside A; A takes back over and isn't listed again.
         let songs = vec![
