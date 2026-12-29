@@ -48,6 +48,8 @@ If the change adds a new input, process, or boundary, add it to the table above.
 
 ## Last full review
 
+2026-12-29 (export tracklist): `cargo audit` clean (zbus bumped to 5.19.1 for RUSTSEC-2026-0724; same unmaintained warnings). The tracklist is written to `<name> tracklist.txt.part` and renamed, never over a source file; tag and file-name text has control characters replaced so each song stays on one line, and is capped at 300 characters. No new process or input.
+
 2026-12-17 (MP4 video export): `cargo audit` clean (no vulnerabilities; same unmaintained warnings). New boundary: tags and cover art (rules above). Picture limits lowered from the first draft (10000 px / 512 MB). Video size and frame rate from the settings file are reset to the defaults if they aren't ones the dialog offers. The MP4 is written to `<name>.mp4.part` and renamed, never over a source file; a cancelled or failed export kills FFmpeg and removes the part file. Shaders are compiled from strings in the binary only.
 
 2026-12-17: `cargo audit` clean (heapless warnings accepted, see `.cargo/audit.toml`).

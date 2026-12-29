@@ -33,6 +33,8 @@ pub struct ExportDialog {
     pub to: String,
     /// Picture size and frame rate, for MP4.
     pub video: VideoPrefs,
+    /// Write a tracklist (for a YouTube description) beside the export.
+    pub tracklist: bool,
 }
 
 pub struct ExportJob {
@@ -42,6 +44,8 @@ pub struct ExportJob {
     pub cancel: Arc<AtomicBool>,
     /// For a video: which stage it's at ([`STAGES`]).
     pub stage: Option<Arc<AtomicU8>>,
+    /// Where the tracklist is written, if one was asked for.
+    pub tracklist: Option<PathBuf>,
     /// The result, and the export's master plugins (released on the main thread, where they
     /// were made).
     pub result: mpsc::Receiver<ExportDone>,
@@ -374,6 +378,7 @@ impl App {
             from: fmt_time(0.0),
             to: fmt_time(self.project_end()),
             video: self.video_prefs(),
+            tracklist: false,
         });
     }
 
@@ -413,9 +418,16 @@ impl App {
             if let Ok((r, fx)) = job.result.try_recv() {
                 drop(fx);
                 let path = job.path.clone();
+                let tracklist = job.tracklist.clone();
                 self.export_job = None;
                 match r {
-                    Ok(()) => self.info = Some(format!("Exported to {}", path.display())),
+                    Ok(()) => {
+                        let mut msg = format!("Exported to {}", path.display());
+                        if let Some(t) = tracklist {
+                            msg += &format!("\nTracklist: {}", t.display());
+                        }
+                        self.info = Some(msg);
+                    }
                     Err(e) if e == CANCELLED => {}
                     Err(e) => self.alert = Some(format!("Export failed: {e}")),
                 }
@@ -602,6 +614,15 @@ impl App {
                          the end (and a video's picture with it). Remembered with the project.",
                     );
                     ui.end_row();
+
+                    ui.label("Tracklist");
+                    ui.checkbox(&mut d.tracklist, "Export track metadata")
+                        .on_hover_text(
+                            "Also write a text file beside the export listing when each song \
+                             comes in (\"05:55 - Artist - Title\", from its tags), ready to \
+                             paste into a YouTube description.",
+                        );
+                    ui.end_row();
                 });
             if ff.is_none() {
                 ui.add_space(4.0);
@@ -658,6 +679,7 @@ impl App {
             }
         };
         let video = d.video.clone();
+        let want_tracklist = d.tracklist;
         let ext = settings.format.extension();
         let Some(mut path) = rfd::FileDialog::new()
             .set_title("Export mix")
@@ -679,8 +701,9 @@ impl App {
             self.settings.video = video.clone();
         }
         self.settings.save();
+        let tracklist = want_tracklist.then(|| self.tracklist(&path, from, to));
         if settings.format.is_video() {
-            self.start_video_export(path, settings, video, from, to);
+            self.start_video_export(path, settings, video, from, to, tracklist);
             return;
         }
 
@@ -704,6 +727,7 @@ impl App {
             .map(|s| s.path.clone())
             .collect();
         let ffmpeg = self.ffmpeg.clone();
+        let tracklist_path = tracklist.as_ref().map(|t| t.path.clone());
         let (job_done, job_cancel, job_path) = (done.clone(), cancel.clone(), path.clone());
         std::thread::spawn(move || {
             let mut left = total;
@@ -717,8 +741,10 @@ impl App {
                 job_done.fetch_add(n as u64, Ordering::Relaxed);
                 Ok(n)
             };
-            let r = dj_io::export(&job_path, &settings, ffmpeg.as_ref(), &protected, &mut pull);
-            let _ = tx.send((r.map_err(|e| e.0), renderer.take_master_fx()));
+            let r = dj_io::export(&job_path, &settings, ffmpeg.as_ref(), &protected, &mut pull)
+                .map_err(|e| e.0)
+                .and_then(|()| tracklist.as_ref().map_or(Ok(()), |t| t.write(&protected)));
+            let _ = tx.send((r, renderer.take_master_fx()));
         });
         self.export_job = Some(ExportJob {
             path,
@@ -726,6 +752,7 @@ impl App {
             total,
             cancel,
             stage: None,
+            tracklist: tracklist_path,
             result: rx,
         });
     }

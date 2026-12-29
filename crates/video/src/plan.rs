@@ -329,6 +329,47 @@ pub fn caption_times(
         .collect()
 }
 
+/// YouTube needs chapters at least this long (seconds).
+pub const MIN_CHAPTER_SECS: f64 = 10.0;
+
+/// A tracklist for the exported range `from`..`to`: each song (index into `songs`) and when it
+/// comes in, in seconds from the start of the export. A song comes in as it first takes over
+/// (halfway through the mix into it, else as it starts). The first is at 0, songs are listed
+/// once each, and one that would come in less than [`MIN_CHAPTER_SECS`] after the last listed
+/// (or before the end) is left out, as YouTube ignores chapters that short.
+pub fn chapter_times(songs: &[Song], reigns: &[Reign], from: f64, to: f64) -> Vec<(usize, f64)> {
+    let mut firsts: Vec<(usize, f64)> = vec![];
+    for r in reigns {
+        if firsts.iter().any(|(s, _)| *s == r.song) {
+            continue;
+        }
+        let at = match r.takeover {
+            Some((_, end, true)) => r.from + 0.5 * (end - r.from),
+            _ => r.from,
+        };
+        firsts.push((r.song, at));
+    }
+    firsts.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let length = to - from;
+    let mut out: Vec<(usize, f64)> = vec![];
+    for (song, at) in firsts {
+        if songs[song].end <= from + TIME_EPSILON || at >= to {
+            continue;
+        }
+        let t = (at - from).max(0.0).floor();
+        if t > length - MIN_CHAPTER_SECS {
+            continue;
+        }
+        match out.last_mut() {
+            // A later song already playing at the start takes the first line.
+            Some(last) if t == 0.0 => *last = (song, 0.0),
+            Some(last) if t - last.1 < MIN_CHAPTER_SECS => {}
+            _ => out.push((song, t)),
+        }
+    }
+    out
+}
+
 /// How visible a caption that starts at `at` is at time `t` (0-1).
 pub fn caption_alpha(at: f64, until: f64, t: f64) -> f32 {
     let end = (at + CAPTION_SECS).min(until);
@@ -477,5 +518,51 @@ mod tests {
         assert!(caption_alpha(90.0, 200.0, 90.0) == 0.0);
         assert!(caption_alpha(90.0, 200.0, 94.0) == 1.0);
         assert!(caption_alpha(90.0, 200.0, 98.5) < 0.5);
+    }
+
+    #[test]
+    fn chapters_start_at_zero_and_follow_the_mixes() {
+        // A: 0-300, B mixed in 280-600 (mix 280-300, so in at 290), C after a gap at 610.
+        let songs = vec![
+            song(1, 0.0, 300.0, None),
+            song(2, 280.0, 600.0, None),
+            song(3, 610.0, 900.0, None),
+        ];
+        let r = reigns(&songs);
+        assert_eq!(
+            chapter_times(&songs, &r, 0.0, 900.0),
+            vec![(0, 0.0), (1, 290.0), (2, 610.0)]
+        );
+        // From part-way through A: times are from the start of the range.
+        assert_eq!(
+            chapter_times(&songs, &r, 100.0, 900.0),
+            vec![(0, 0.0), (1, 190.0), (2, 510.0)]
+        );
+        // From inside B: A is left out, B is first at 0, C runs off the end but is listed.
+        assert_eq!(
+            chapter_times(&songs, &r, 400.0, 700.0),
+            vec![(1, 0.0), (2, 210.0)]
+        );
+        // A song coming in within the last few seconds isn't listed.
+        assert_eq!(
+            chapter_times(&songs, &r, 0.0, 615.0),
+            vec![(0, 0.0), (1, 290.0)]
+        );
+    }
+
+    #[test]
+    fn chapters_skip_short_ones_and_list_songs_once() {
+        // B plays for 5 s inside A; A takes back over and isn't listed again.
+        let songs = vec![
+            song(1, 0.0, 300.0, None),
+            song(2, 100.0, 105.0, None),
+            song(3, 300.0, 600.0, None),
+        ];
+        let r = reigns(&songs);
+        let c = chapter_times(&songs, &r, 0.0, 600.0);
+        assert_eq!(c.first(), Some(&(0, 0.0)));
+        assert_eq!(c.iter().filter(|(s, _)| *s == 0).count(), 1);
+        assert!(c.windows(2).all(|w| w[1].1 - w[0].1 >= MIN_CHAPTER_SECS));
+        assert_eq!(c.last().map(|c| c.0), Some(2));
     }
 }

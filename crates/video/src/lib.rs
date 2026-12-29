@@ -15,7 +15,7 @@ pub mod plan;
 use std::collections::VecDeque;
 
 pub use caption::{Artwork, SongInfo};
-pub use plan::{Song, songs};
+pub use plan::{Song, chapter_times, reigns, songs};
 
 use gpu::{Draw, Gpu, Inputs, WAVE_SAMPLES};
 use levels::{Analyser, FFT_SIZE, MusicFollower};

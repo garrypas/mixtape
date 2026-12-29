@@ -8,6 +8,7 @@ mod files;
 mod os_pointer;
 mod plugins;
 mod timeline;
+mod tracklist;
 mod video_export;
 mod widgets;
 

@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-21. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2026-12-29. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -9,7 +9,7 @@ The app is called **Mixtape** (renamed from "DJ Mix": window title, installers, 
 Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, save/load and missing-file handling.
 
 - Workspace builds with no warnings (two pre-existing clippy style lints in `timeline.rs`).
-- 94 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
+- 100 tests pass (`cargo test --workspace`), plus 2 ignored ones (audio device, render speed).
 - Toolchain: Rust 1.100, egui/eframe 0.38, wgpu 30 (with naga's GLSL front end), ab_glyph 0.2, image 0.25 (JPEG/PNG), Symphonia 0.6, cpal 0.18, rustfft 6, hound 3.5, flacenc 0.5, rfd 0.18, vst3 0.3, objc2 0.6 (AppKit, AudioToolbox, CoreAudioKit).
 
 ## Crates
@@ -24,6 +24,11 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 | `ui` | Full app: timeline, mixer, transport, file menu, export dialog (audio and video), settings, missing-file controls. |
 
 ## Added in this round
+
+**Export track metadata (2026-12-29)**
+- Export dialog checkbox "Export track metadata" (unchecked by default, not remembered; any format). After the export it writes `<name> tracklist.txt` beside it: `MM:SS - Artist - Title` per song (`H:MM:SS` for mixes of an hour or more), ready for a YouTube description's chapters. Names from tags, else the file name; times from the start of the exported range, at the point each song takes over (as the video captions do, but at the mix's midpoint rather than 3 s in for hard cuts). First line `00:00`; each song once; lines under 10 s apart are dropped.
+- If the audio is exported but the tracklist can't be written, the export reports an error saying so (the audio file is kept).
+- Not checked in the running app yet (unit tests only).
 
 **Rock Concert Effects (2026-12-18)**
 - A fourth batch, **Rock Concert Effects**, in the export's Effects drop-down: 10 scenes in warm stage colours. **Guitar solo** (headbanging in the spotlight, the fret hand running up the neck), **Drum kit** (sticks coming down on the beat, cymbals swaying, the bass drum head rippling), **Amp wall** (stacks with grille cloth, pumping speakers behind it, pilot lights), **Singer** (tilted mic stand, fist pumping, backlit through smoke), **Strings** (a guitar neck close up, the strings shaking with the sound wave), **Horns up** (a crowd throwing the horns), **Stadium** (the band on a far stage, screens, lit stands, a sea of heads), **Pyro** (the band behind spark fountains and flame columns), **Light rig** (moving lights switching formations), **Crowd surfer** (carried across on raised hands, a spotlight following).

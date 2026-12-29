@@ -1,5 +1,5 @@
 //! File I/O: probing and decoding audio, tags and cover art, waveform summaries, BPM detection,
-//! export encoding (audio and video), project files and settings.
+//! export encoding (audio and video), tracklists, project files and settings.
 //!
 //! Source audio files are only ever opened for reading.
 
@@ -11,6 +11,7 @@ mod project_file;
 mod settings;
 mod stream;
 mod tags;
+mod tracklist;
 mod video;
 mod waveform;
 
@@ -21,6 +22,7 @@ pub use project_file::{PROJECT_EXTENSION, load_project, save_project};
 pub use settings::{Settings, VideoPrefs};
 pub use stream::StreamDecoder;
 pub use tags::{Picture, Tags, read_tags};
+pub use tracklist::{format_tracklist, track_name, tracklist_path, write_tracklist};
 pub use video::{VideoEncoder, VideoFormat};
 pub use waveform::{Bin, Waveform};
 

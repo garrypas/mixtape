@@ -56,6 +56,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `bpm.rs`: tempo detection and beat grid. `waveform.rs`: multi-resolution min/max/RMS summary.
   - `export.rs`: native WAV/AIFF/FLAC and FFmpeg MP3/M4A; `ExportFormat::Mp4` (a video, exported via `video.rs`). `ffmpeg.rs`: finding FFmpeg and its encoders (MP3, AAC, H.264, and a hardware H.264 encoder tested with a short encode).
   - `video.rs`: `VideoEncoder`, raw RGBA frames + the mix's WAV → H.264/AAC MP4 via FFmpeg. `tags.rs`: `read_tags` (title, artist, album, cover art; JPEG/PNG decoded with limits).
+  - `tracklist.rs`: the export's tracklist text (`format_tracklist`, `track_name`), its path beside the export and writing it safely.
   - `project_file.rs`: `.djmix` save/load. `settings.rs`: app preferences (EQ tuning, FFmpeg path, last export and video settings, recent projects).
   - `examples/analyse.rs`: command-line analysis.
 - `crates/video/src/`
@@ -63,7 +64,7 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `effects/mod.rs`: `Effect`, `Batch` (Rave, Club, Nature or Rock), the shared GLSL prelude, `SCENES` (shapes, colours, noise, spotlights and a crowd member for the scene batches), `source`, and `EFFECTS` (every effect: Rave, Club, Nature, then Rock). `effects/rave.rs`: the Rave Effects' shaders. `effects/club.rs`: the Club Effects' shaders and their own prelude (the dancer). `effects/nature.rs`: the Nature Effects' shaders and their own prelude (fractal noise, stars, skies, the trippy sway). `effects/rock.rs`: the Rock Concert Effects' shaders and their own prelude (smoke, stage colours, the player, arms, a guitar).
   - `gpu.rs`: wgpu off-screen drawing, trails, mixing two effects, caption overlay, fade, readback.
   - `levels.rs`: spectrum analyser and `MusicFollower` (bass/mid/treble/energy/beat; beats from the song's grid or the sound). `motion.rs`: `MotionFollower` (phase, kick, swing, ripple).
-  - `plan.rs`: songs from the project, who's in charge when (`reigns`), per-song looks, mixing between effects, caption timing. `caption.rs`: the song caption (text and cover art), drawn on the CPU.
+  - `plan.rs`: songs from the project, who's in charge when (`reigns`), per-song looks, mixing between effects, caption timing, tracklist times (`chapter_times`). `caption.rs`: the song caption (text and cover art), drawn on the CPU.
   - `examples/stills.rs`: pictures of every effect, for looking at.
 - `crates/plugins/src/`
   - `lib.rs`: `Host` (one running plugin per slot, kept in step with the project; editor windows; offline copies for export), `Chain` (what the renderer calls), the `Backend`/`Editor` traits.
@@ -77,7 +78,8 @@ Read this instead of scanning the code. Keep it current: add, rename or re-descr
   - `timeline.rs`: ruler, tracks, clip drawing and dragging, selection, zoom, automation lanes.
   - `widgets.rs`: knob, crossfader, level meter drawing and value formatting.
   - `files.rs`: open/save, missing sources and replacement, export dialog/job (including the video effects drop-down, `effect_batch`), settings window.
-  - `video_export.rs`: the MP4 export job (mix → temporary WAV → `Visualiser` frames → `VideoEncoder`), caption text from tags or the file name.
+  - `video_export.rs`: the MP4 export job (mix → temporary WAV → `Visualiser` frames → `VideoEncoder`), captions.
+  - `tracklist.rs`: the "Export track metadata" option: song names from tags or the file name (`song_names`, shared with captions), the tracklist written after an export.
   - `plugins.rs`: master plugin slots in the mixer, plugin picker, background scan, keeping the host in step with the project.
   - `audio.rs`: `FileOpener` (engine ↔ io bridge), `ChainFx` (engine ↔ plugins bridge). `os_pointer.rs`: OS pointer position for file drops.
 
@@ -271,6 +273,7 @@ Match Audacity's meter behaviour and defaults (see the `audacity-ui` skill):
   - Where songs overlap, the effects mix over the overlap, cutting between them on the incoming song's beats; otherwise a quick fade.
   - As each new song comes in, its title is shown at the bottom left like an old music video's caption: artist and "title", with the file's cover art if it has any (tags, else the file name). Shown for 8 s.
   - With fades on, the picture fades in and out over the same 15 s as the audio.
+- **Export track metadata** (a checkbox, unchecked by default, for every format): also writes `<name> tracklist.txt` beside the export, a YouTube-ready description: one line per song, `MM:SS - Artist - Title` (`H:MM:SS` for mixes an hour or longer), from the file's tags (else its file name), timed from the start of the exported range. A song's time is when it takes over (halfway through the mix into it, else as it starts); the first line is `00:00`, each song is listed once, and songs less than 10 s after the previous line are left out (YouTube ignores chapters that short).
 - **Fades:** an export option (off by default) fades the master output up over the first 15 seconds of the exported range and down over the last 15 (each at most half the range). It's applied to the final output, tape hiss included, so the file starts and ends in silence. It only affects export, not playback. The choice is saved in the project file (not an undo step), so the next export starts with it.
 
 ## Projects

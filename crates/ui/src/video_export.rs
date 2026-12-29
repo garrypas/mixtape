@@ -12,6 +12,7 @@ use dj_video::{Artwork, SongInfo, VideoPlan, VideoSettings, Visualiser};
 
 use crate::App;
 use crate::files::{CANCELLED, ExportJob, effect_batch};
+use crate::tracklist::{Tracklist, song_names};
 
 /// Drawing a frame counts this many times as much as rendering its audio, for the progress bar.
 const VIDEO_WEIGHT: u64 = 9;
@@ -28,18 +29,9 @@ impl Drop for TempFile {
 /// The caption for a song: its tags, else its file name ("Artist - Title" is split).
 fn song_info(source: &Source) -> SongInfo {
     let tags = dj_io::read_tags(&source.path);
-    let (mut artist, mut title) = (tags.artist, tags.title);
-    if title.is_none() {
-        match source.name.split_once(" - ") {
-            Some((a, t)) if artist.is_none() && !a.trim().is_empty() && !t.trim().is_empty() => {
-                artist = Some(a.trim().to_string());
-                title = Some(t.trim().to_string());
-            }
-            _ => title = Some(source.name.clone()),
-        }
-    }
+    let (artist, title) = song_names(source, &tags);
     SongInfo {
-        title: title.unwrap_or_default(),
+        title,
         artist,
         artwork: tags.artwork.map(|p| Artwork {
             width: p.width,
@@ -64,6 +56,7 @@ impl App {
         video: VideoPrefs,
         from: f64,
         to: f64,
+        tracklist: Option<Tracklist>,
     ) {
         let Some(ffmpeg) = self.ffmpeg.clone() else {
             self.alert = Some(dj_io::FFMPEG_INSTALL_HELP.into());
@@ -89,6 +82,7 @@ impl App {
             renderer.set_fades(from, to, EXPORT_FADE_SECS);
         }
         renderer.seek(from);
+        let tracklist_path = tracklist.as_ref().map(|t| t.path.clone());
         let sources = self.editor.sources().clone();
         let songs = dj_video::songs(self.editor.project(), &sources);
         let protected: Vec<PathBuf> = sources.values().map(|s| s.path.clone()).collect();
@@ -156,7 +150,8 @@ impl App {
                         &job_cancel,
                         progress,
                     )
-                });
+                })
+                .and_then(|()| tracklist.as_ref().map_or(Ok(()), |t| t.write(&protected)));
             drop(wav);
             let _ = tx.send((result, renderer.take_master_fx()));
         });
@@ -166,6 +161,7 @@ impl App {
             total,
             cancel,
             stage: Some(stage),
+            tracklist: tracklist_path,
             result: rx,
         });
     }
