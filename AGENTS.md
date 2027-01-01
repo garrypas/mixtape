@@ -308,7 +308,7 @@ Current skills:
 - `audacity-ui`: how Audacity's clips, tracks, waveforms, zoom, timeline, transport, meters, undo/redo and import work. Use it whenever this file says "like Audacity".
 - `dj-mixer-eq`: EQ band frequencies and filter shapes for the 4-band (Xone:92) and 3-band (DJM-750MK2) modes, and the DJM-750MK2 Color FX (Dub Echo, Sweep, Noise, Filter), with sources and confidence.
 - `audio-dsp`: the resampler, time-stretch, BPM detection, loudness, vinyl crackle, tape hiss and meter: algorithms, key constants and where they live.
-- `security-checklist`: the security review to run after each change: dependency audit, trust boundaries (project files, audio files, plugins, FFmpeg) and their rules, last full review.
+- `security-checklist`: the security review to run after each change: dependency audit, trust boundaries (project files, audio files, plugins, FFmpeg) and their rules, audit notes.
 - `visual-effects`: the MP4 export's visual effects: shaders, how they follow the music, per-song looks, mixes, captions, flash-safety limits, and how to see them.
 - `plugin-hosting`: how the app hosts VST3 and Audio Unit plugins, and the platform details found while building it (scan, ids, threading, state, editors, signing).
 
