@@ -1,7 +1,8 @@
 //! Which song is playing when, which effect (and look) each song gets, how one effect mixes
-//! into the next, and when each song's caption shows.
+//! into the next, and when each song's caption shows (and its tracklist chapter starts).
 
-use dj_core::{Project, SourceId, TIME_EPSILON};
+use dj_core::mixer::{db_to_gain, fader_gain};
+use dj_core::{CrossfaderCurve, Lane, LaneRange, Project, SourceId, TIME_EPSILON};
 
 use crate::effects::EFFECTS;
 
@@ -14,6 +15,18 @@ const QUICK_FADE: f64 = 1.0;
 /// How long a caption shows, and how long it takes to fade in or out (seconds).
 pub const CAPTION_SECS: f64 = 8.0;
 pub const CAPTION_FADE: f64 = 0.8;
+/// How long the crossfader must favour a song before its caption shows (seconds).
+pub const CAPTION_AFTER: f64 = 3.0;
+/// A song's caption isn't shown again within this long of the last time it was (seconds).
+pub const CAPTION_REPEAT: f64 = 180.0;
+/// How finely the crossfader is followed when finding captions (seconds), and the most steps
+/// taken (very long timelines are followed more coarsely).
+const CUE_STEP: f64 = 0.01;
+const MAX_CUE_STEPS: f64 = 2_000_000.0;
+/// A channel quieter than this through its faders (linear gain, −60 dB) isn't heard.
+const AUDIBLE: f64 = 0.001;
+/// Channels within this of each other (dB) are as loud as each other.
+const LEVEL_TIE_DB: f64 = 1.0;
 /// Cuts come no faster than this (seconds), for the same reason as `MIN_BEAT_GAP`.
 const MIN_CUT_GAP: f64 = 0.35;
 
@@ -28,6 +41,8 @@ pub struct Song {
     pub bpm: Option<f64>,
     /// A timeline time on the song's beat grid (its first downbeat, or where it starts).
     pub beat_origin: f64,
+    /// Where it plays: each clip's track (0 or 1), start and end (timeline seconds).
+    pub parts: Vec<(usize, f64, f64)>,
 }
 
 impl Song {
@@ -42,18 +57,21 @@ pub fn songs(project: &Project, sources: &dj_core::editor::Sources) -> Vec<Song>
     let mut clips: Vec<_> = project
         .tracks
         .iter()
-        .flat_map(|t| &t.clips)
-        .filter_map(|c| sources.get(&c.source).map(|s| (c, s)))
+        .enumerate()
+        .flat_map(|(k, t)| t.clips.iter().map(move |c| (k, c)))
+        .filter_map(|(k, c)| sources.get(&c.source).map(|s| (c, s, k)))
         .collect();
     clips.sort_by(|a, b| a.0.timeline_start.total_cmp(&b.0.timeline_start));
     let mut songs: Vec<Song> = vec![];
-    for (clip, source) in clips {
+    for (clip, source, track) in clips {
         let end = clip.timeline_end(source);
+        let part = (track, clip.timeline_start, end);
         if let Some(last) = songs.last_mut()
             && last.source == clip.source
             && clip.timeline_start <= last.end + SAME_SONG_GAP
         {
             last.end = last.end.max(end);
+            last.parts.push(part);
             continue;
         }
         let bpm = clip
@@ -73,9 +91,125 @@ pub fn songs(project: &Project, sources: &dj_core::editor::Sources) -> Vec<Song>
             end,
             bpm,
             beat_origin,
+            parts: vec![part],
         });
     }
     songs
+}
+
+/// The faders that decide which song the listener is given: the crossfader (movements and
+/// curve) and each channel's volume fader and gain (trim).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Faders {
+    pub crossfader: Lane,
+    pub curve: CrossfaderCurve,
+    /// Each channel's volume fader automation (0..=10).
+    pub volume: [Lane; 2],
+    /// Each channel's gain (trim) in dB.
+    pub trim_db: [f64; 2],
+}
+
+impl Faders {
+    pub fn of(project: &Project) -> Self {
+        Faders {
+            crossfader: project.crossfader.clone(),
+            curve: project.crossfader_curve,
+            volume: [
+                project.tracks[0].fader.clone(),
+                project.tracks[1].fader.clone(),
+            ],
+            trim_db: [project.tracks[0].gain_db, project.tracks[1].gain_db],
+        }
+    }
+
+    /// Crossfader position (−1..=1) and each channel's level (linear gain) at `t`, as the
+    /// renderer applies them.
+    fn at(&self, t: f64) -> (f64, [f64; 2]) {
+        let x = self.crossfader.value_at(t);
+        let (x1, x2) = self.curve.gains(x);
+        let level = |k: usize, xg: f64| {
+            xg * fader_gain(self.volume[k].value_at(t))
+                * db_to_gain(self.trim_db[k], LaneRange::VOLUME.min)
+        };
+        (x, [level(0, x1), level(1, x2)])
+    }
+}
+
+impl Default for Faders {
+    /// Crossfader in the centre, volume faders up, no trim.
+    fn default() -> Self {
+        Faders {
+            crossfader: Lane::new(LaneRange::CROSSFADER),
+            curve: CrossfaderCurve::default(),
+            volume: [Lane::new(LaneRange::FADER), Lane::new(LaneRange::FADER)],
+            trim_db: [0.0; 2],
+        }
+    }
+}
+
+/// The song the faders favour at `t`: of those playing and audible, the loudest through the
+/// crossfader, volume fader and trim. Within [`LEVEL_TIE_DB`] of each other, the one on the side
+/// the crossfader leans to; then the one that started last.
+fn favoured(songs: &[Song], faders: &Faders, t: f64) -> Option<usize> {
+    let (x, levels) = faders.at(t);
+    // The best so far: song, level (dB) and crossfader lean towards it.
+    let mut best: Option<(usize, f64, f64)> = None;
+    for (i, s) in songs.iter().enumerate() {
+        if s.start > t + TIME_EPSILON {
+            break; // sorted by start
+        }
+        let here = s
+            .parts
+            .iter()
+            .filter(|(k, a, b)| {
+                *a <= t + TIME_EPSILON && t < b - TIME_EPSILON && levels[*k] > AUDIBLE
+            })
+            .map(|&(k, ..)| (20.0 * levels[k].log10(), if k == 0 { -x } else { x }))
+            .reduce(|a, b| if b.0 > a.0 { b } else { a });
+        let Some((db, lean)) = here else { continue };
+        let better = best.is_none_or(|(_, bdb, blean)| {
+            if (db - bdb).abs() > LEVEL_TIE_DB {
+                db > bdb
+            } else {
+                lean >= blean - 1e-9
+            }
+        });
+        if better {
+            best = Some((i, db, lean));
+        }
+    }
+    best.map(|(i, ..)| i)
+}
+
+/// When each song's caption is due (timeline seconds), in order: once the faders have
+/// favoured it for [`CAPTION_AFTER`] seconds. A song can be due more than once (the DJ went
+/// back to it); [`caption_times`] decides which are shown.
+pub fn cues(songs: &[Song], faders: &Faders) -> Vec<(usize, f64)> {
+    let (Some(a), Some(b)) = (
+        songs.iter().map(|s| s.start).reduce(f64::min),
+        songs.iter().map(|s| s.end).reduce(f64::max),
+    ) else {
+        return vec![];
+    };
+    let step = CUE_STEP.max((b - a) / MAX_CUE_STEPS);
+    let steps = ((b - a) / step).ceil().max(0.0) as usize;
+    let mut out = vec![];
+    // The song favoured, since when, and whether it's been cued.
+    let mut run: Option<(usize, f64, bool)> = None;
+    for k in 0..=steps {
+        let t = a + k as f64 * step;
+        let now = favoured(songs, faders, t);
+        match (&mut run, now) {
+            (Some((song, since, cued)), Some(n)) if *song == n => {
+                if !*cued && t - *since >= CAPTION_AFTER - TIME_EPSILON {
+                    out.push((n, *since + CAPTION_AFTER));
+                    *cued = true;
+                }
+            }
+            _ => run = now.map(|n| (n, t, false)),
+        }
+    }
+    out
 }
 
 /// How a song's effect is varied, so no two songs look the same. Chosen at random.
@@ -294,78 +428,76 @@ pub fn scene(songs: &[Song], reigns: &[Reign], t: f64) -> Option<Scene> {
     })
 }
 
-/// When each song's caption starts (timeline seconds), or `None` if it isn't shown in the
-/// exported range. It shows as the song first takes over: halfway through the mix into it, or
-/// a few seconds in, but never before `first` (the earliest a caption may show in the export).
+/// The captions to show, from the [`cues`]: each song and when its caption starts (timeline
+/// seconds), in order, none before `first` (the earliest a caption may show in the export) or
+/// from `to` on. A song playing at `first` whose cue came earlier shows at `first`. A caption
+/// isn't shown again within [`CAPTION_REPEAT`] of the same file's last one, nor unless most of
+/// it fits before the song ends or the next caption starts.
 pub fn caption_times(
     songs: &[Song],
-    reigns: &[Reign],
-    from: f64,
+    cues: &[(usize, f64)],
     to: f64,
     first: f64,
-) -> Vec<Option<f64>> {
-    let starts: Vec<Option<f64>> = (0..songs.len())
-        .map(|i| {
-            let r = reigns.iter().find(|r| r.song == i)?;
-            Some(match r.takeover {
-                Some((_, end, true)) => r.from + 0.5 * (end - r.from),
-                _ => r.from + 3.0,
-            })
-        })
+) -> Vec<(usize, f64)> {
+    let early = cues
+        .iter()
+        .rfind(|c| c.1 < first)
+        .filter(|c| songs[c.0].end > first + TIME_EPSILON)
+        .map(|c| (c.0, first));
+    let candidates: Vec<(usize, f64)> = early
+        .into_iter()
+        .chain(cues.iter().copied().filter(|c| c.1 >= first && c.1 < to))
         .collect();
-    (0..songs.len())
-        .map(|i| {
-            let at = starts[i]?.max(first);
-            let next = starts
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|s| *s > at)
-                .fold(f64::INFINITY, f64::min);
-            let ends = songs[i].end.min(next);
-            // Shown only if there's time for most of it, and the song is in the range.
-            (songs[i].end > from && at < to && ends - at >= CAPTION_SECS * 0.5).then_some(at)
-        })
-        .collect()
+    let mut shown: Vec<(usize, f64)> = vec![];
+    let recent = |shown: &[(usize, f64)], song: usize, at: f64| {
+        shown
+            .iter()
+            .any(|&(s, t)| songs[s].source == songs[song].source && at - t < CAPTION_REPEAT)
+    };
+    for (k, &(song, at)) in candidates.iter().enumerate() {
+        if recent(&shown, song, at) {
+            continue;
+        }
+        let next = candidates[k + 1..]
+            .iter()
+            .find(|&&(s, t)| songs[s].source != songs[song].source && !recent(&shown, s, t))
+            .map_or(f64::INFINITY, |c| c.1);
+        if songs[song].end.min(next) - at >= CAPTION_SECS * 0.5 {
+            shown.push((song, at));
+        }
+    }
+    shown
 }
 
 /// YouTube needs chapters at least this long (seconds).
 pub const MIN_CHAPTER_SECS: f64 = 10.0;
 
 /// A tracklist for the exported range `from`..`to`: each song (index into `songs`) and when it
-/// comes in, in seconds from the start of the export. A song comes in as it first takes over
-/// (halfway through the mix into it, else as it starts). The first is at 0, songs are listed
-/// once each, and one that would come in less than [`MIN_CHAPTER_SECS`] after the last listed
-/// (or before the end) is left out, as YouTube ignores chapters that short.
-pub fn chapter_times(songs: &[Song], reigns: &[Reign], from: f64, to: f64) -> Vec<(usize, f64)> {
-    let mut firsts: Vec<(usize, f64)> = vec![];
-    for r in reigns {
-        if firsts.iter().any(|(s, _)| *s == r.song) {
-            continue;
-        }
-        let at = match r.takeover {
-            Some((_, end, true)) => r.from + 0.5 * (end - r.from),
-            _ => r.from,
-        };
-        firsts.push((r.song, at));
-    }
-    firsts.sort_by(|a, b| a.1.total_cmp(&b.1));
+/// comes in, in seconds from the start of the export. Songs come in when their captions show
+/// (see [`caption_times`]), so the two agree. The first is at 0, and one that would come in
+/// less than [`MIN_CHAPTER_SECS`] after the last listed (or before the end) is left out, as
+/// YouTube ignores chapters that short.
+pub fn chapter_times(
+    songs: &[Song],
+    cues: &[(usize, f64)],
+    from: f64,
+    to: f64,
+) -> Vec<(usize, f64)> {
     let length = to - from;
     let mut out: Vec<(usize, f64)> = vec![];
-    for (song, at) in firsts {
-        if songs[song].end <= from + TIME_EPSILON || at >= to {
-            continue;
-        }
+    for (song, at) in caption_times(songs, cues, to, from) {
         let t = (at - from).max(0.0).floor();
         if t > length - MIN_CHAPTER_SECS {
             continue;
         }
         match out.last_mut() {
-            // A later song already playing at the start takes the first line.
-            Some(last) if t == 0.0 => *last = (song, 0.0),
             Some(last) if t - last.1 < MIN_CHAPTER_SECS => {}
             _ => out.push((song, t)),
         }
+    }
+    // YouTube needs the first chapter at 0:00.
+    if let Some(first) = out.first_mut() {
+        first.1 = 0.0;
     }
     out
 }
@@ -389,7 +521,27 @@ mod tests {
             end,
             bpm,
             beat_origin: start,
+            // Odd sources on track 1, even ones on track 2.
+            parts: vec![((source as usize + 1) % 2, start, end)],
         }
+    }
+
+    /// A crossfader moving through `points` (time, position −1..=1).
+    fn fader(points: &[(f64, f64)]) -> Faders {
+        let mut f = Faders::default();
+        f.crossfader.points = points
+            .iter()
+            .map(|&(time, value)| dj_core::AutoPoint { time, value })
+            .collect();
+        f
+    }
+
+    fn close(cues: &[(usize, f64)], want: &[(usize, f64)]) -> bool {
+        cues.len() == want.len()
+            && cues
+                .iter()
+                .zip(want)
+                .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.03)
     }
 
     #[test]
@@ -473,8 +625,8 @@ mod tests {
         assert_eq!(s.song, 0);
         assert_eq!(s.mix.unwrap().0, 1);
         // Its caption isn't shown again.
-        let c = caption_times(&songs, &r, 0.0, 300.0, 2.0);
-        assert_eq!(c, [Some(3.0), Some(110.0)]);
+        let c = caption_times(&songs, &cues(&songs, &Faders::default()), 300.0, 2.0);
+        assert!(close(&c, &[(0, 3.0), (1, 103.0)]), "{c:?}");
     }
 
     #[test]
@@ -500,21 +652,113 @@ mod tests {
     }
 
     #[test]
-    fn captions_show_as_each_song_takes_over() {
+    fn captions_wait_for_the_crossfader() {
+        // A on track 1, B on track 2 from 200 s; the crossfader stays on A until 250 s, then
+        // moves across to B by 260 s (past the centre at 255 s).
+        let songs = [song(1, 0.0, 300.0, None), song(2, 200.0, 500.0, None)];
+        let f = fader(&[(250.0, -1.0), (260.0, 1.0)]);
+        let c = cues(&songs, &f);
+        assert!(close(&c, &[(0, 3.0), (1, 258.0)]), "{c:?}");
+        // Moving into B for less than 3 s and back doesn't count.
+        let songs = [song(1, 0.0, 300.0, None), song(2, 100.0, 500.0, None)];
+        let f = fader(&[
+            (150.0, -1.0),
+            (151.0, 1.0),
+            (152.0, 1.0),
+            (153.0, -1.0),
+            (290.0, -1.0),
+            (291.0, 1.0),
+        ]);
+        let c = cues(&songs, &f);
+        assert!(close(&c, &[(0, 3.0), (0, 155.5), (1, 293.5)]), "{c:?}");
+        // A coming back is due again, but not shown: it was shown 3 minutes ago at most.
+        let shown = caption_times(&songs, &c, 500.0, 2.0);
+        assert!(close(&shown, &[(0, 3.0), (1, 293.5)]), "{shown:?}");
+        // With the crossfader left in the centre, the new song is favoured as it starts.
+        let songs = [song(1, 0.0, 300.0, None), song(2, 200.0, 500.0, None)];
+        let c = cues(&songs, &Faders::default());
+        assert!(close(&c, &[(0, 3.0), (1, 203.0)]), "{c:?}");
+        // A song the crossfader silences all along is never due.
+        let f = fader(&[(0.0, -1.0)]);
+        assert!(close(&cues(&songs, &f), &[(0, 3.0)]));
+    }
+
+    #[test]
+    fn captions_follow_the_volume_faders() {
+        // Crossfader in the centre. A on track 1; B on track 2 from 200 s, its fader down until
+        // 220 s, then up to full by 240 s. B is as loud as A (within 1 dB) at about 238.9 s.
+        let songs = [song(1, 0.0, 300.0, None), song(2, 200.0, 500.0, None)];
+        let lane = |points: &[(f64, f64)]| {
+            let mut l = Lane::new(LaneRange::FADER);
+            l.points = points
+                .iter()
+                .map(|&(time, value)| dj_core::AutoPoint { time, value })
+                .collect();
+            l
+        };
+        let mut f = Faders::default();
+        f.volume[1] = lane(&[(220.0, 0.0), (240.0, 10.0)]);
+        let c = cues(&songs, &f);
+        assert!(close(&c, &[(0, 3.0), (1, 241.88)]), "{c:?}");
+        // B only brought halfway up (−12 dB) stays quieter: it's in once A ends.
+        f.volume[1] = lane(&[(220.0, 0.0), (240.0, 5.0)]);
+        let c = cues(&songs, &f);
+        assert!(close(&c, &[(0, 3.0), (1, 303.0)]), "{c:?}");
+        // B's channel gain turned right down: silent, never in.
+        f.volume[1] = Lane::new(LaneRange::FADER);
+        f.trim_db[1] = f64::NEG_INFINITY;
+        assert!(close(&cues(&songs, &f), &[(0, 3.0)]));
+    }
+
+    #[test]
+    fn captions_not_repeated_within_three_minutes() {
+        // A on track 1 all along, B on track 2 from 100 to 400 s. The crossfader goes to B at
+        // 100 s, back to A at 150 s, to B at 250 s, then back to A at 350 s.
+        let songs = [song(1, 0.0, 600.0, None), song(2, 100.0, 400.0, None)];
+        let f = fader(&[
+            (100.0, -1.0),
+            (101.0, 1.0),
+            (150.0, 1.0),
+            (151.0, -1.0),
+            (250.0, -1.0),
+            (251.0, 1.0),
+            (350.0, 1.0),
+            (351.0, -1.0),
+        ]);
+        let c = cues(&songs, &f);
+        assert!(
+            close(
+                &c,
+                &[(0, 3.0), (1, 103.5), (0, 153.5), (1, 253.5), (0, 353.5)]
+            ),
+            "{c:?}"
+        );
+        // A at 153.5 and B at 253.5 come within 3 minutes of their last captions; A at 353.5
+        // doesn't.
+        let shown = caption_times(&songs, &c, 600.0, 2.0);
+        assert!(
+            close(&shown, &[(0, 3.0), (1, 103.5), (0, 353.5)]),
+            "{shown:?}"
+        );
+        // The tracklist agrees with the captions.
+        let chapters = chapter_times(&songs, &c, 0.0, 600.0);
+        assert_eq!(chapters, vec![(0, 0.0), (1, 103.0), (0, 353.0)]);
+    }
+
+    #[test]
+    fn captions_fit_the_range() {
         let songs = [
             song(1, 0.0, 100.0, None),
             song(2, 80.0, 200.0, None),
             song(3, 300.0, 302.0, None),
         ];
-        let r = reigns(&songs);
-        let c = caption_times(&songs, &r, 0.0, 302.0, 2.0);
-        assert_eq!(c[0], Some(3.0));
-        assert_eq!(c[1], Some(90.0)); // halfway through the mix
-        assert_eq!(c[2], None); // too short to read
+        let c = cues(&songs, &Faders::default());
+        // Not before the first moment allowed; too short to read isn't shown.
+        let shown = caption_times(&songs, &c, 302.0, 5.0);
+        assert!(close(&shown, &[(0, 5.0), (1, 83.0)]), "{shown:?}");
         // A range that starts mid-song shows that song's caption soon after the start.
-        let c = caption_times(&songs, &r, 120.0, 302.0, 122.0);
-        assert_eq!(c[0], None);
-        assert_eq!(c[1], Some(122.0));
+        let shown = caption_times(&songs, &c, 302.0, 122.0);
+        assert!(close(&shown, &[(1, 122.0)]), "{shown:?}");
         assert!(caption_alpha(90.0, 200.0, 90.0) == 0.0);
         assert!(caption_alpha(90.0, 200.0, 94.0) == 1.0);
         assert!(caption_alpha(90.0, 200.0, 98.5) < 0.5);
@@ -528,25 +772,26 @@ mod tests {
             song(2, 280.0, 600.0, None),
             song(3, 610.0, 900.0, None),
         ];
-        let r = reigns(&songs);
+        // Crossfader in the centre: each song is in as it starts, captioned 3 s later.
+        let r = cues(&songs, &Faders::default());
         assert_eq!(
             chapter_times(&songs, &r, 0.0, 900.0),
-            vec![(0, 0.0), (1, 290.0), (2, 610.0)]
+            vec![(0, 0.0), (1, 283.0), (2, 613.0)]
         );
         // From part-way through A: times are from the start of the range.
         assert_eq!(
             chapter_times(&songs, &r, 100.0, 900.0),
-            vec![(0, 0.0), (1, 190.0), (2, 510.0)]
+            vec![(0, 0.0), (1, 183.0), (2, 513.0)]
         );
         // From inside B: A is left out, B is first at 0, C runs off the end but is listed.
         assert_eq!(
             chapter_times(&songs, &r, 400.0, 700.0),
-            vec![(1, 0.0), (2, 210.0)]
+            vec![(1, 0.0), (2, 213.0)]
         );
         // A song coming in within the last few seconds isn't listed.
         assert_eq!(
-            chapter_times(&songs, &r, 0.0, 615.0),
-            vec![(0, 0.0), (1, 290.0)]
+            chapter_times(&songs, &r, 0.0, 620.0),
+            vec![(0, 0.0), (1, 283.0)]
         );
     }
 
@@ -559,10 +804,10 @@ mod tests {
             song(2, 480.0, 900.0, None),
             song(3, 900.0, 1200.0, None),
         ];
-        let r = reigns(&songs);
+        let r = cues(&songs, &Faders::default());
         assert_eq!(
             chapter_times(&songs, &r, 120.0, 850.0),
-            vec![(0, 0.0), (1, 360.0)]
+            vec![(0, 0.0), (1, 363.0)]
         );
     }
 
@@ -574,7 +819,7 @@ mod tests {
             song(2, 100.0, 105.0, None),
             song(3, 300.0, 600.0, None),
         ];
-        let r = reigns(&songs);
+        let r = cues(&songs, &Faders::default());
         let c = chapter_times(&songs, &r, 0.0, 600.0);
         assert_eq!(c.first(), Some(&(0, 0.0)));
         assert_eq!(c.iter().filter(|(s, _)| *s == 0).count(), 1);

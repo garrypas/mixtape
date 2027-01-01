@@ -1,6 +1,6 @@
 # Project state
 
-Last updated: 2026-12-29. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
+Last updated: 2027-01-01. Requirements are in [AGENTS.md](AGENTS.md); this file records how far the build has got.
 
 ## Summary
 
@@ -26,7 +26,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 ## Added in this round
 
 **Export track metadata (2026-12-29)**
-- Export dialog checkbox "Export track metadata" (unchecked by default, not remembered; any format). After the export it writes `<name> tracklist.txt` beside it: `MM:SS - Artist - Title` per song (`H:MM:SS` for mixes of an hour or more), ready for a YouTube description's chapters. Names from tags, else the file name; times from the start of the exported range, at the point each song takes over (as the video captions do, but at the mix's midpoint rather than 3 s in for hard cuts). First line `00:00`; each song once; lines under 10 s apart are dropped.
+- Export dialog checkbox "Export track metadata" (unchecked by default, not remembered; any format). After the export it writes `<name> tracklist.txt` beside it: `MM:SS - Artist - Title` per song (`H:MM:SS` for mixes of an hour or more), ready for a YouTube description's chapters. Names from tags, else the file name; times from the start of the exported range, at exactly the moments the video captions show (same `caption_times`). First line `00:00`; lines under 10 s apart are dropped.
 - If the audio is exported but the tracklist can't be written, the export reports an error saying so (the audio file is kept).
 - Not checked in the running app yet (unit tests only).
 
@@ -63,6 +63,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 - Movement follows each song's tempo: beat pulses on its BPM grid (nudged to the beats heard; from the sound if there's no BPM), drift scaled gently by tempo, energy and bass/mid/treble from the mix. Flash limits from Playlists kept (pulses and cuts at least 0.35 s apart, no beat flashes during cuts).
 - Overlapping songs mix their effects over the overlap, cutting on the incoming song's beats; a song that ends inside an earlier one hands back to it. Otherwise a 1 s fade.
 - Captions: as each song comes in, artist / "title" at the bottom left (the album was dropped 2026-12-18), with the file's cover art, for 8 s (tags, else the file name, splitting "Artist - Title").
+- Caption timing (2027-01-01): a song comes in once the faders have favoured it for 3 s: the loudest playing song through crossfader × volume fader × channel gain (as the renderer applies them); within 1 dB, the side the crossfader leans to, then the newest song. Works for crossfader and volume-fader mixing. Not shown again for the same file within 3 minutes. Followed in 10 ms steps. Limitation: EQ, Color FX and master volume aren't counted.
 - With the export's fade option on, the picture fades from and to black over the same 15 s as the audio.
 - How it runs: the mix is rendered to a temporary 24-bit WAV (deleted afterwards), then drawn a frame at a time and piped as raw RGBA into FFmpeg with the WAV (libx264 `-preset fast -crf 19`, else VideoToolbox/Media Foundation by bitrate; BT.709; `+faststart`). Progress shows "Rendering the audio…" then "Drawing the video…"; Cancel works in both.
 - Checked: all 17 effects rendered and looked at (stills example); a real two-song mix (133 and 125 BPM, 20 s overlap, fades, one file with cover art) exported to a 120 s 720p MP4 in about 10 s on an M3 Max, video and audio both exactly 120 s; pulses measured at the songs' tempos (within 30 fps quantisation); captions, mix, cover art and fades looked at in extracted frames.

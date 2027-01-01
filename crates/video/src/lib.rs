@@ -15,7 +15,7 @@ pub mod plan;
 use std::collections::VecDeque;
 
 pub use caption::{Artwork, SongInfo};
-pub use plan::{Song, chapter_times, reigns, songs};
+pub use plan::{Faders, Song, chapter_times, cues, reigns, songs};
 
 use gpu::{Draw, Gpu, Inputs, WAVE_SAMPLES};
 use levels::{Analyser, FFT_SIZE, MusicFollower};
@@ -57,6 +57,8 @@ pub struct VideoPlan {
     pub seed: u64,
     /// The effects to use (indices into [`effects::EFFECTS`]); empty means all of them.
     pub effects: Vec<usize>,
+    /// The crossfader and volume faders, which decide when each song's caption shows.
+    pub faders: Faders,
     /// The exported range (timeline seconds).
     pub from: f64,
     pub to: f64,
@@ -70,7 +72,9 @@ pub struct Visualiser {
     plan: VideoPlan,
     looks: Vec<Look>,
     reigns: Vec<plan::Reign>,
-    captions: Vec<Option<f64>>,
+    /// Each caption shown: the song, and when it starts (timeline seconds).
+    captions: Vec<(usize, f64)>,
+    /// Which of `captions` is drawn into the caption picture.
     caption_shown: Option<usize>,
     fade_len: f64,
     frame: u64,
@@ -95,7 +99,8 @@ impl Visualiser {
         // The first caption waits until the picture has mostly faded in.
         let first = plan.from + if fade_len > 0.0 { fade_len * 0.5 } else { 2.0 };
         let reigns = plan::reigns(&plan.songs);
-        let captions = plan::caption_times(&plan.songs, &reigns, plan.from, plan.to, first);
+        let cues = plan::cues(&plan.songs, &plan.faders);
+        let captions = plan::caption_times(&plan.songs, &cues, plan.to, first);
         Ok(Visualiser {
             reigns,
             looks: plan::looks(plan.songs.len(), plan.seed, &plan.effects),
@@ -241,23 +246,26 @@ impl Visualiser {
 
     /// The caption showing at `t` (drawn when it changes), and its opacity.
     fn caption_at(&mut self, t: f64) -> f32 {
-        let showing = self.captions.iter().enumerate().rev().find_map(|(i, at)| {
-            at.filter(|at| t >= *at && t < at + CAPTION_SECS)
-                .map(|at| (i, at))
-        });
-        let Some((i, at)) = showing else {
+        let showing = self
+            .captions
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (_, at))| t >= *at && t < at + CAPTION_SECS)
+            .map(|(k, &(i, at))| (k, i, at));
+        let Some((k, i, at)) = showing else {
             return 0.0;
         };
-        if self.caption_shown != Some(i) {
+        if self.caption_shown != Some(k) {
             let rgba = caption::draw(
                 &self.plan.infos[i],
                 self.settings.width,
                 self.settings.height,
             );
             self.gpu.set_caption(&rgba);
-            self.caption_shown = Some(i);
+            self.caption_shown = Some(k);
         }
-        let next = self.captions[i + 1..].iter().flatten().next().copied();
+        let next = self.captions.get(k + 1).map(|c| c.1);
         let until = self.plan.songs[i].end.min(next.unwrap_or(f64::INFINITY));
         plan::caption_alpha(at, until, t)
     }

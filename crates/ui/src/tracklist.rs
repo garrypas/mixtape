@@ -43,7 +43,10 @@ impl Tracklist {
             .collect();
         let text = dj_io::format_tracklist(&entries, self.length);
         dj_io::write_tracklist(&self.path, &text, protected).map_err(|e| {
-            format!("the mix was exported, but its tracklist couldn't be written: {}", e.0)
+            format!(
+                "the mix was exported, but its tracklist couldn't be written: {}",
+                e.0
+            )
         })
     }
 }
@@ -53,10 +56,10 @@ impl App {
     pub(crate) fn tracklist(&self, export: &Path, from: f64, to: f64) -> Tracklist {
         let sources = self.editor.sources();
         let songs = dj_video::songs(self.editor.project(), sources);
-        let reigns = dj_video::reigns(&songs);
+        let cues = dj_video::cues(&songs, &dj_video::Faders::of(self.editor.project()));
         Tracklist {
             path: dj_io::tracklist_path(export),
-            songs: dj_video::chapter_times(&songs, &reigns, from, to)
+            songs: dj_video::chapter_times(&songs, &cues, from, to)
                 .into_iter()
                 .map(|(i, at)| (at, sources[&songs[i].source].clone()))
                 .collect(),

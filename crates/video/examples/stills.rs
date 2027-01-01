@@ -72,6 +72,7 @@ fn main() {
                 end: 11.0,
                 bpm: Some(120.0),
                 beat_origin: 0.0,
+                parts: vec![(0, 0.0, 11.0)],
             },
             Song {
                 source: SourceId(2),
@@ -79,6 +80,7 @@ fn main() {
                 end: 20.0,
                 bpm: Some(120.0),
                 beat_origin: 7.0,
+                parts: vec![(1, 7.0, 20.0)],
             },
         ];
         let infos = vec![
@@ -97,6 +99,7 @@ fn main() {
             infos,
             seed: index as u64,
             effects: vec![],
+            faders: Default::default(),
             from: 0.0,
             to: 11.0,
             fade: None,

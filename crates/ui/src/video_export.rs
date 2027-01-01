@@ -85,6 +85,7 @@ impl App {
         let tracklist_path = tracklist.as_ref().map(|t| t.path.clone());
         let sources = self.editor.sources().clone();
         let songs = dj_video::songs(self.editor.project(), &sources);
+        let faders = dj_video::Faders::of(self.editor.project());
         let protected: Vec<PathBuf> = sources.values().map(|s| s.path.clone()).collect();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -125,6 +126,7 @@ impl App {
                         infos,
                         seed,
                         effects,
+                        faders,
                         from,
                         to,
                         fade: fades.then_some(EXPORT_FADE_SECS),
