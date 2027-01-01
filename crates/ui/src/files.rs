@@ -54,6 +54,10 @@ pub struct ExportJob {
 /// An export's result, and its master plugins.
 pub type ExportDone = (Result<(), String>, Option<Box<dyn MasterFx>>);
 
+/// How the export range's times are written, for its hover text.
+const TIME_FORMAT_HELP: &str = "Minutes and seconds, e.g. 75:30.5 is 75 minutes 30.5 seconds \
+     from the start of the timeline. Hours can be added in front (1:15:30.5).";
+
 /// Parse "m:ss.s", "h:mm:ss" or plain seconds.
 fn parse_time(s: &str) -> Option<f64> {
     let mut t = 0.0;
@@ -600,6 +604,8 @@ impl App {
                                 !d.whole,
                                 egui::TextEdit::singleline(&mut d.to).desired_width(70.0),
                             );
+                            ui.weak("(min:sec)")
+                                .on_hover_text(TIME_FORMAT_HELP);
                         });
                     });
                     ui.end_row();
@@ -673,7 +679,7 @@ impl App {
                 (Some(a), Some(b)) if b > a => (a, b),
                 _ => {
                     self.alert =
-                        Some("Enter a time range like 1:30 to 4:15 (end after start).".into());
+                        Some("Enter a time range in minutes and seconds, like 1:30 to 4:15 (end after start).".into());
                     return;
                 }
             }

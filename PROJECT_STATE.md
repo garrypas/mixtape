@@ -164,7 +164,7 @@ Every feature in AGENTS.md is built: editing, real audio playback, DSP, export, 
 **Export** (⌘E)
 - FLAC 16/24-bit, WAV 16/24/32/32-float, AIFF 16/24/32, at 8–192 kHz. 16- and 24-bit use TPDF dither.
 - MP3 (libmp3lame) and M4A (libfdk_aac, aac_at or aac, best available) through FFmpeg, with the sample rates and bitrates those formats allow. Disabled with install instructions if FFmpeg isn't found. FFmpeg is looked for on the PATH and in the Homebrew folders, or at a location set in Settings.
-- Whole timeline or a typed time range. Progress bar with Cancel. Writes to a temporary file and renames, so a cancelled export leaves nothing.
+- Whole timeline or a typed time range, in minutes and seconds (labelled "(min:sec)", with an example on hover; `h:mm:ss` also accepted). Progress bar with Cancel. Writes to a temporary file and renames, so a cancelled export leaves nothing.
 - Refuses to write over any of the project's source files.
 
 **Projects**
